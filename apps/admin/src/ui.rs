@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use hc_ai::Protocol;
 use hc_ui::{
     AMBER, BACKGROUND, INK, LINE, MINT, MUTED, RISE, card, field, heading, muted, paint, primary,
     row, secondary, title,
@@ -141,6 +142,8 @@ struct State {
     port: Signal<String>,
     ai_url: Signal<String>,
     ai_model: Signal<String>,
+    protocol: Signal<Protocol>,
+    models: Signal<Vec<String>>,
     key_input: Signal<String>,
     key_editing: Signal<bool>,
     config_note: Signal<Note>,
@@ -175,6 +178,8 @@ impl State {
             port: signal(config::DEFAULT_PORT.to_string()),
             ai_url: signal(String::new()),
             ai_model: signal(String::new()),
+            protocol: signal(Protocol::default()),
+            models: signal(Vec::new()),
             key_input: signal(String::new()),
             key_editing: signal(false),
             config_note: signal(Note::default()),
@@ -318,6 +323,7 @@ fn load(st: State) {
                 st.port.set(config.port.to_string());
                 st.ai_url.set(config.ai.base_url.clone());
                 st.ai_model.set(config.ai.model.clone());
+                st.protocol.set(config.ai.protocol);
                 st.live_port.set(config.port);
                 st.saved.set(config);
                 if let Some(message) = problem {
@@ -555,13 +561,15 @@ fn save_config(st: State) {
     if st.busy.get() {
         return;
     }
-    let settings = match config::parse_form(&st.port.get(), &st.ai_url.get(), &st.ai_model.get()) {
-        Ok(settings) => settings,
-        Err(message) => {
-            st.config_note.set(Note::error(message));
-            return;
-        }
-    };
+    let mut settings =
+        match config::parse_form(&st.port.get(), &st.ai_url.get(), &st.ai_model.get()) {
+            Ok(settings) => settings,
+            Err(message) => {
+                st.config_note.set(Note::error(message));
+                return;
+            }
+        };
+    settings.protocol = st.protocol.get();
     let before = st.saved.get();
     let up = is_up(&st);
     set_busy(&st, true);
@@ -572,11 +580,13 @@ fn save_config(st: State) {
         match result {
             Ok(Ok(saved)) => {
                 let changed = saved.port != before.port
+                    || saved.ai.protocol != before.ai.protocol
                     || saved.ai.base_url != before.ai.base_url
                     || saved.ai.model != before.ai.model;
                 st.port.set(saved.port.to_string());
                 st.ai_url.set(saved.ai.base_url.clone());
                 st.ai_model.set(saved.ai.model.clone());
+                st.protocol.set(saved.ai.protocol);
                 if changed && up {
                     st.needs_restart.set(true);
                     st.config_note.set(Note::warn("已保存，重启服务后生效"));
@@ -590,6 +600,45 @@ fn save_config(st: State) {
                 st.last_poll.set(None);
             }
             Ok(Err(message)) | Err(message) => st.config_note.set(Note::error(message)),
+        }
+    });
+}
+
+fn ai_key(st: &State) -> String {
+    let typed = st.key_input.get().trim().to_owned();
+    if !typed.is_empty() {
+        typed
+    } else {
+        st.saved.get().ai.key.trim().to_owned()
+    }
+}
+
+fn list_models(st: State) {
+    if st.busy.get() {
+        return;
+    }
+    if !st.models.with(Vec::is_empty) {
+        st.models.set(Vec::new());
+        return;
+    }
+    let url = st.ai_url.get().trim().to_owned();
+    if !config::is_http_url(&url) {
+        st.ai_note.set(Note::error("请先填写 AI 地址"));
+        return;
+    }
+    let key = ai_key(&st);
+    set_busy(&st, true);
+    st.ai_note.set(Note::info("正在获取模型…"));
+    spawn(async move {
+        let result = api::models(&url, &key).await;
+        set_busy(&st, false);
+        st.ai_note.set(Note::default());
+        if url != st.ai_url.get().trim() || key != ai_key(&st) {
+            return;
+        }
+        match result {
+            Ok(models) => st.models.set(models),
+            Err(error) => st.ai_note.set(Note::error(error)),
         }
     });
 }
@@ -609,22 +658,24 @@ fn test_ai(st: State) {
         return;
     }
     set_busy(&st, true);
+    let protocol = st.protocol.get();
+    let key = ai_key(&st);
     st.ai_note.set(Note::info("正在测试连接…"));
     spawn(async move {
-        // A new key that is typed but not saved yet is used as it stands;
-        // otherwise the stored one.
-        let typed = st.key_input.get().trim().to_owned();
-        let key = if st.key_editing.get() && !typed.is_empty() {
-            typed
-        } else {
-            st.saved.get().ai.key.trim().to_owned()
-        };
-        let result = api::test_ai(&base_url, &model, &key).await;
+        let result = api::test_ai(&base_url, &model, &key, protocol).await;
+        set_busy(&st, false);
+        if protocol != st.protocol.get()
+            || model != st.ai_model.get().trim()
+            || base_url != st.ai_url.get().trim()
+            || key != ai_key(&st)
+        {
+            st.ai_note.set(Note::default());
+            return;
+        }
         st.ai_note.set(match result {
             Ok(message) => Note::good(message),
             Err(message) => Note::error(message),
         });
-        set_busy(&st, false);
     });
 }
 
@@ -896,9 +947,18 @@ fn status_card(st: &State) -> impl IntoElement {
 }
 
 fn config_card(st: &State) -> impl IntoElement {
+    let protocol = st.protocol;
+    let models = st.models;
+    let model = st.ai_model;
+    let note = st.ai_note;
+    let list_st = st.clone();
     let ollama = {
         let ai_url = st.ai_url;
-        move || ai_url.set(config::OLLAMA_URL.to_owned())
+        move || {
+            protocol.set(Protocol::ChatCompletions);
+            models.set(Vec::new());
+            ai_url.set(config::OLLAMA_URL.to_owned());
+        }
     };
     let save_st = st.clone();
     let test_st = st.clone();
@@ -938,7 +998,52 @@ fn config_card(st: &State) -> impl IntoElement {
             .child(
                 view()
                     .gap(px(6.0))
-                    .child(label("模型名称"))
+                    .child(hc_ui::segmented(
+                        &["Chat Completions", "OpenAI Responses"],
+                        move || usize::from(protocol.get() == Protocol::Responses),
+                        move |index| {
+                            protocol.set([Protocol::ChatCompletions, Protocol::Responses][index]);
+                            note.set(Note::default());
+                        },
+                    ))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(label("模型名称"))
+                            .child(link(
+                                move || {
+                                    if models.with(Vec::is_empty) {
+                                        "获取模型".to_owned()
+                                    } else {
+                                        "收起列表".to_owned()
+                                    }
+                                },
+                                MINT,
+                                move || list_models(list_st.clone()),
+                            )),
+                    )
+                    .child(when(
+                        move || !models.with(Vec::is_empty),
+                        move || {
+                            scroll().h(px(150.0)).child(view().child(each(
+                                move || models.get(),
+                                |id| id.clone(),
+                                move |id, _| {
+                                    link(
+                                        move || id.get(),
+                                        INK,
+                                        move || {
+                                            model.set(id.get());
+                                            models.set(Vec::new());
+                                            note.set(Note::default());
+                                        },
+                                    )
+                                },
+                            )))
+                        },
+                    ))
                     .child(text_field(
                         "ai-model",
                         "例如 qwen2.5:7b",

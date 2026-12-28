@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/quant-core", "services/hc-server"]
+members = ["crates/quant-core", "crates/hc-ai", "services/hc-server"]
 exclude = ["apps"]
 
 [profile.dev]

@@ -46,6 +46,8 @@ fn default_port() -> u16 {
 /// printed or logged.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ai {
+    #[serde(default, skip_serializing_if = "hc_ai::Protocol::is_chat")]
+    pub protocol: hc_ai::Protocol,
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
@@ -60,6 +62,7 @@ pub struct Ai {
 impl Default for Ai {
     fn default() -> Self {
         Self {
+            protocol: hc_ai::Protocol::default(),
             base_url: String::new(),
             model: String::new(),
             key: String::new(),
@@ -81,6 +84,7 @@ impl fmt::Debug for Ai {
 /// The configuration card's values, checked and trimmed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
+    pub protocol: hc_ai::Protocol,
     pub port: u16,
     pub base_url: String,
     pub model: String,
@@ -118,6 +122,7 @@ pub fn parse_form(port: &str, base_url: &str, model: &str) -> Result<Settings, S
     let (base_url, model) = (base_url.trim(), model.trim());
     check_ai(base_url, model)?;
     Ok(Settings {
+        protocol: hc_ai::Protocol::default(),
         port,
         base_url: base_url.to_owned(),
         model: model.to_owned(),
@@ -161,6 +166,7 @@ pub fn is_http_url(url: &str) -> bool {
 pub fn save_form(data: &Path, settings: &Settings) -> Result<Config, String> {
     let mut config = load(data).ok().flatten().unwrap_or_default();
     config.port = settings.port;
+    config.ai.protocol = settings.protocol;
     config.ai.base_url = settings.base_url.clone();
     config.ai.model = settings.model.clone();
     validate(&config)?;

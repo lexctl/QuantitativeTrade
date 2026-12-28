@@ -40,6 +40,8 @@ fn default_port() -> u16 {
 /// is optional (a local Ollama needs none).
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ai {
+    #[serde(default, skip_serializing_if = "hc_ai::Protocol::is_chat")]
+    pub protocol: hc_ai::Protocol,
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]

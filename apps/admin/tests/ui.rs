@@ -616,6 +616,47 @@ fn copies_and_regenerates_the_token_after_asking() {
 }
 
 #[test]
+fn selects_a_model_and_tests_responses() {
+    let reply = |body: Value| {
+        let mut response = StubResponse::default();
+        response.body = body.to_string().into_bytes();
+        response.status = 200;
+        StubRoute::Response(response)
+    };
+    let routes = vec![
+        (
+            format!("GET {AI_URL}/models"),
+            reply(json!({"data":[{"id":"gpt-6.2-sol"}]})),
+        ),
+        (
+            format!("POST {AI_URL}/responses"),
+            reply(
+                json!({"status":"completed", "output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}),
+            ),
+        ),
+    ];
+    let mut fx = Fixture::with_routes(
+        "responses",
+        |dir, _, _, _| {
+            write_config(dir, PORT, AI_URL, AI_MODEL, KEY);
+        },
+        routes,
+    );
+    fx.wait_for("已停止");
+    fx.app.press("OpenAI Responses").unwrap();
+    fx.app.press("获取模型").unwrap();
+    fx.wait_for("gpt-6.2-sol");
+    fx.app.press("gpt-6.2-sol").unwrap();
+    fx.app.press("测试 AI 连接").unwrap();
+    fx.wait_for("连接成功：gpt-6.2-sol 已回复");
+    fx.app.press("保存配置").unwrap();
+    fx.wait_for("已保存");
+    assert_eq!(fx.config_json()["ai"]["protocol"], "responses");
+    assert_eq!(fx.config_json()["ai"]["model"], "gpt-6.2-sol");
+    assert!(!fx.shows_part(KEY));
+}
+
+#[test]
 fn tests_the_ai_connection() {
     let mut fx = Fixture::start("ai", |dir, _, _, ai| {
         write_config(dir, PORT, AI_URL, AI_MODEL, "sk-ai-secret-1234");

@@ -296,6 +296,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hc-ai"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hc-server"
 version = "0.1.0"
 dependencies = [
@@ -303,6 +311,7 @@ dependencies = [
  "chrono",
  "encoding_rs",
  "getrandom",
+ "hc-ai",
  "http-body-util",
  "quant-core",
  "reqwest",

@@ -36,6 +36,17 @@ cargo run --manifest-path apps/Cargo.toml -p hc-admin
 - `config.json` 提供 `port`、`ai.base_url`、`ai.model`、`ai.key`。服务端优先使用非空环境变量 `HC_BIND`、`HC_TOKEN`、`HC_AI_BASE_URL`、`HC_AI_MODEL`、`HC_AI_KEY`。用管理端联调时，保持监听地址为 127.0.0.1、端口与配置文件一致。保存配置后重启服务生效。
 - AI 可按需接入本地 OpenAI 兼容模型。以 Ollama 为例，填入 `http://127.0.0.1:11434/v1` 和本机已安装的模型名，测试连接后保存并重启。模板回测可独立使用。PC 窗口提供模型配置和连接测试，生成草稿用下方接口。
 
+### AI 协议和模型
+
+在「服务管理」填写服务商提供的基址（通常以 `/v1` 结尾）。先设置密钥，点击「获取模型」选择完整 ID，再按服务商要求选择协议。点击「测试 AI 连接」会向模型发送一次简短请求，费用取决于服务商。保存配置后重启服务。
+
+| 界面 | 配置项 ai.protocol | 请求路径（相对基址） |
+| --- | --- | --- |
+| Chat Completions | chat_completions（默认） | /chat/completions |
+| OpenAI Responses | responses | /responses |
+
+「获取模型」读取 /models。网关返回分组权限错误时，先核对完整模型 ID（包括大小写、连字符）和所选协议，再检查令牌分组。模型目录可见性与实际推理权限可能不同。
+
 ## PowerShell 联调
 
 从仓库根目录执行。示例使用配置文件端口，查询现有快照后独立回测沪深 300 ETF。预期有快照时返回最多 10 行，并能在报告中看到区间、交易数和收益。脚本仅在内存中构建授权头。

@@ -3,29 +3,24 @@
 
 use std::time::Duration;
 
+use hc_ai::{Message, Protocol};
 use quant_core::{
     strategy::{self, StrategySpec},
     template,
 };
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 /// The first answer and two corrections.
 const MAX_ATTEMPTS: usize = 3;
 
 /// A model behind an OpenAI-compatible API: Ollama, llama.cpp or a cloud one.
 pub struct Model {
+    protocol: Protocol,
     client: Client,
     base_url: String,
     key: Option<String>,
     pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct Message {
-    role: &'static str,
-    content: String,
 }
 
 /// What came of a request, with every raw reply for the record.
@@ -42,6 +37,7 @@ impl Model {
             .build()
             .map_err(|error| error.to_string())?;
         Ok(Self {
+            protocol: Protocol::default(),
             client,
             base_url: base_url.trim_end_matches('/').to_owned(),
             key,
@@ -49,27 +45,16 @@ impl Model {
         })
     }
 
-    async fn chat(&self, messages: &[Message]) -> Result<String, String> {
-        #[derive(Deserialize)]
-        struct Completion {
-            choices: Vec<Choice>,
-        }
-        #[derive(Deserialize)]
-        struct Choice {
-            message: Reply,
-        }
-        #[derive(Deserialize)]
-        struct Reply {
-            content: Option<String>,
-        }
+    pub fn with_protocol(mut self, protocol: Protocol) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    async fn chat(&self, instructions: &str, messages: &[Message]) -> Result<String, String> {
         let mut request = self
             .client
-            .post(format!("{}/chat/completions", self.base_url))
-            .json(&json!({
-                "model": self.name,
-                "messages": messages,
-                "response_format": { "type": "json_object" },
-            }));
+            .post(self.protocol.endpoint(&self.base_url))
+            .json(&self.protocol.request(&self.name, instructions, messages));
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);
         }
@@ -81,12 +66,7 @@ impl Model {
             let detail: String = body.chars().take(200).collect();
             return Err(format!("AI 模型返回 HTTP {status}：{detail}"));
         }
-        serde_json::from_str::<Completion>(&body)
-            .ok()
-            .and_then(|completion| completion.choices.into_iter().next())
-            .and_then(|choice| choice.message.content)
-            .filter(|content| !content.trim().is_empty())
-            .ok_or_else(|| "AI 模型没有返回内容".to_owned())
+        self.protocol.reply(&body)
     }
 
     /// Writes a new strategy, or changes `current`.
@@ -96,20 +76,15 @@ impl Model {
         request: &str,
         current: Option<&StrategySpec>,
     ) -> Draft {
-        let mut messages = vec![
-            Message {
-                role: "system",
-                content: instructions(),
-            },
-            Message {
-                role: "user",
-                content: question(symbol, request, current),
-            },
-        ];
+        let instructions = instructions();
+        let mut messages = vec![Message {
+            role: "user",
+            content: question(symbol, request, current),
+        }];
         let mut replies = Vec::new();
         let mut problem = String::new();
         while replies.len() < MAX_ATTEMPTS {
-            let reply = match self.chat(&messages).await {
+            let reply = match self.chat(&instructions, &messages).await {
                 Ok(reply) => reply,
                 Err(error) => {
                     return Draft {

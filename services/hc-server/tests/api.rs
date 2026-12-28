@@ -60,6 +60,30 @@ async fn chat(State(upstream): State<Arc<Upstream>>, Json(body): Json<Value>) ->
     Json(json!({ "choices": [{ "message": { "role": "assistant", "content": reply } }] }))
 }
 
+#[tokio::test]
+async fn responses_stream_drafts_a_valid_strategy() {
+    let upstream = Arc::new(Upstream::default());
+    let router = Router::new().route("/v1/responses", post(|State(upstream): State<Arc<Upstream>>, Json(body): Json<Value>| async move {
+        upstream.prompts.lock().unwrap().push(body);
+        let delta = json!({"type":"response.output_text.delta", "delta": dual_ma().to_string()});
+        let done = json!({"type":"response.completed","response":{"status":"completed"}});
+        format!("event: response.output_text.delta\ndata: {delta}\n\ndata: {done}\n\n")
+    })).with_state(upstream.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1/", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let model = Model::new(&base, "gpt-6.2-sol", None)
+        .unwrap()
+        .with_protocol(hc_ai::Protocol::Responses);
+    let draft = model.draft("sh510300", "双均线", None).await;
+    assert_eq!(draft.result.unwrap().symbol, "sh510300");
+    let prompts = upstream.prompts.lock().unwrap();
+    assert_eq!(prompts[0]["model"], "gpt-6.2-sol");
+    assert_eq!(prompts[0]["input"][0]["role"], "user");
+    assert!(prompts[0]["instructions"].is_string());
+    assert_eq!(prompts[0]["store"], false);
+}
+
 /// A line per symbol asked for, with the fields the server reads.
 async fn quote_lines(Path(query): Path<String>) -> String {
     let line = |symbol: &str| {

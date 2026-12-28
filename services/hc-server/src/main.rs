@@ -36,11 +36,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let model = match resolved.ai {
         Some((base_url, name, key)) => {
             println!("AI model: {name}");
-            Some(Model::new(
-                &base_url,
-                &name,
-                (!key.is_empty()).then_some(key),
-            )?)
+            Some(
+                Model::new(&base_url, &name, (!key.is_empty()).then_some(key))?
+                    .with_protocol(config.ai.protocol),
+            )
         }
         None => {
             println!(

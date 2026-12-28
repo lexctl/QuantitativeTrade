@@ -152,18 +152,76 @@ impl Client {
     }
 }
 
-/// Asks the model for a one-token reply to see that the address, model and
-/// key work. The answer is one line for the window, key never included.
-pub async fn test_ai(base_url: &str, model: &str, key: &str) -> Result<String, String> {
-    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let body = json!({
+pub async fn models(base_url: &str, key: &str) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Model {
+        id: String,
+    }
+    #[derive(Deserialize)]
+    struct List {
+        data: Vec<Model>,
+    }
+    let request = HttpRequest::get(format!("{}/models", base_url.trim_end_matches('/')));
+    let text = ai_request(request, key).await?;
+    let list: List =
+        serde_json::from_str(&text).map_err(|_| "无法解析模型列表，请手动填写模型 ID")?;
+    let mut ids: Vec<_> = list
+        .data
+        .into_iter()
+        .map(|model| model.id)
+        .filter(|id| !id.is_empty() && !id.chars().any(char::is_whitespace))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return Err("当前密钥未列出模型，请检查分组权限或手动填写模型 ID".to_owned());
+    }
+    Ok(ids)
+}
+
+pub async fn test_ai(
+    base_url: &str,
+    model: &str,
+    key: &str,
+    protocol: hc_ai::Protocol,
+) -> Result<String, String> {
+    let body = match protocol {
+        hc_ai::Protocol::ChatCompletions => json!({
         "model": model,
         "messages": [{ "role": "user", "content": "ping" }],
         "max_tokens": 1,
         "stream": false,
-    });
-    let mut request =
-        HttpRequest::post(url, body.to_string()).header("Content-Type", "application/json");
+        }),
+        hc_ai::Protocol::Responses => protocol.request(
+            model,
+            "Reply only OK.",
+            &[hc_ai::Message {
+                role: "user",
+                content: "ping".to_owned(),
+            }],
+        ),
+    };
+    let request = HttpRequest::post(protocol.endpoint(base_url), body.to_string())
+        .header("Content-Type", "application/json");
+    let text = ai_request(request, key).await?;
+    if protocol.is_chat() {
+        let value: Value =
+            serde_json::from_str(&text).map_err(|_| "连接失败：请检查 AI 地址和协议")?;
+        if !value["choices"][0]["message"].is_object() {
+            return Err(format!(
+                "连接失败：{}",
+                error_text(&value).unwrap_or_else(|| "AI 响应缺少消息".to_owned())
+            ));
+        }
+    } else {
+        protocol
+            .reply(&text)
+            .map_err(|message| format!("连接失败：{}", short(&message)))?;
+    }
+    Ok(format!("连接成功：{model} 已回复"))
+}
+
+async fn ai_request(mut request: HttpRequest, key: &str) -> Result<String, String> {
     if !key.is_empty() {
         request = request.header("Authorization", format!("Bearer {key}"));
     }
@@ -174,21 +232,15 @@ pub async fn test_ai(base_url: &str, model: &str, key: &str) -> Result<String, S
     let status = response.status();
     let text = response.text();
     if response.ok() {
-        return match serde_json::from_str::<Value>(&text) {
-            Ok(value) if value.get("choices").is_some() => Ok(format!("连接成功：{model} 已回复")),
-            Ok(value) => Err(format!(
-                "连接失败：{}",
-                error_text(&value).unwrap_or_else(|| "AI 服务返回了意外的内容".to_owned())
-            )),
-            Err(_) => {
-                Err("连接失败：AI 服务返回的不是 JSON，请检查地址是否为 OpenAI 兼容接口".to_owned())
-            }
-        };
+        return Ok(text);
     }
     let detail = serde_json::from_str::<Value>(&text)
         .ok()
         .and_then(|value| error_text(&value));
     let reason = match status {
+        400 if text.contains("未覆盖供应商") => {
+            "当前分组无法调用该模型（HTTP 400），请从模型列表选择准确 ID 并检查分组权限".to_owned()
+        }
         401 => "密钥无效（HTTP 401）".to_owned(),
         403 => "没有访问权限（HTTP 403）".to_owned(),
         404 => "接口不存在（HTTP 404），请检查地址和模型名称".to_owned(),
