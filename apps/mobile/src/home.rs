@@ -1,5 +1,7 @@
 //! The signed-in app: four pages over one session.
 
+mod alerts;
+
 use hc_ui::{INK, LINE, MINT, MUTED, icon, paint};
 use nsh_base::button;
 use nsh_core::{element::Owner, prelude::*};
@@ -22,6 +24,7 @@ pub enum Tab {
 /// tab is chosen, so state and tasks that must survive belong to the session.
 #[derive(Clone, Copy)]
 pub struct Session {
+    pub alerts: alerts::State,
     pub server: Signal<Server>,
     pub health: Signal<Health>,
     pub tab: Signal<Tab>,
@@ -61,6 +64,7 @@ pub fn home(
     connected: Signal<Option<(Server, Health)>>,
 ) -> impl IntoElement {
     let session = Session {
+        alerts: alerts::State::new(),
         server: signal(server),
         health: signal(health),
         tab: signal(Tab::Market),
@@ -68,12 +72,16 @@ pub fn home(
         connected,
         owner: Owner::current(),
     };
+    if session.health.get_untracked().minute_alerts {
+        alerts::watch(session);
+    }
     let market = market::State::new();
     let screener = screener::State::new();
     let strategy = strategy::State::new();
     let tab = session.tab;
     view()
         .flex_1()
+        .child(alerts::banner(session))
         .child(
             view()
                 .flex_1()

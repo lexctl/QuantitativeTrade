@@ -1,5 +1,5 @@
 //! The market tab: the index strip, the watchlist, search and a security's
-//! detail with its daily chart.
+//! detail with its price chart.
 
 mod chart;
 
@@ -78,6 +78,7 @@ pub struct State {
     quote_task: Task,
     chart: Signal<Part<Chart>>,
     chart_task: Task,
+    period: Signal<usize>,
     range: Signal<usize>,
     adjusted: Signal<bool>,
     hover: Signal<Option<usize>>,
@@ -103,6 +104,7 @@ impl State {
             quote_task: Task::new(),
             chart: signal(Part::Loading),
             chart_task: Task::new(),
+            period: signal(0),
             range: signal(0),
             adjusted: signal(true),
             hover: signal(None),
@@ -261,8 +263,6 @@ fn retry_quote(session: Session, state: State, symbol: &str) {
     load_quote(session, state, symbol.to_owned());
 }
 
-/// Reads the chart the detail shows: its symbol and adjustment, as they are
-/// now. Re-aims when either changes while the request is on its way.
 fn request_chart(session: Session, state: State) {
     let task = state.chart_task;
     session.act(task.busy, task.message, "读取行情…", async move {
@@ -272,16 +272,25 @@ fn request_chart(session: Session, state: State) {
                 return Ok(String::new());
             };
             let adjusted = state.adjusted.get_untracked();
-            let result = server.chart(&symbol, adjusted).await;
+            let period = state.period.get_untracked();
+            let result = server
+                .chart(&symbol, adjusted, chart::MINUTES[period])
+                .await;
             let Some(current) = state.detail.get_untracked() else {
                 return Ok(String::new());
             };
-            if current.symbol != symbol || state.adjusted.get_untracked() != adjusted {
+            if current.symbol != symbol
+                || state.adjusted.get_untracked() != adjusted
+                || state.period.get_untracked() != period
+            {
                 continue;
             }
             match result {
                 Ok(chart) => state.chart.set(Part::Ready(chart)),
-                Err(error) => state.chart.set(Part::Failed(error)),
+                Err(error) => state.chart.update(|part| match part {
+                    Part::Ready(chart) => chart.stale = true,
+                    _ => *part = Part::Failed(error),
+                }),
             }
             return Ok(String::new());
         }
@@ -345,6 +354,7 @@ pub fn open(session: Session, state: State, instrument: Instrument) {
     // loaded.
     untracked(|| ensure_watch(session, state));
     state.detail.set(Some(instrument.clone()));
+    state.period.set(0);
     state.hover.set(None);
     state.range.set(0);
     state.adjusted.set(true);
@@ -855,6 +865,17 @@ fn add_button(
 // The detail: quote, chart and the way to the strategy page.
 
 fn detail_page(session: Session, state: State) -> impl IntoElement {
+    spawn(async move {
+        loop {
+            timer(std::time::Duration::from_secs(60)).await;
+            if state.period.get_untracked() != 0
+                && let Some(item) = state.detail.get_untracked()
+            {
+                request_chart(session, state);
+                load_quote(session, state, item.symbol);
+            }
+        }
+    });
     let instrument = state.detail.get_untracked().unwrap_or_else(|| Instrument {
         symbol: String::new(),
         name: String::new(),

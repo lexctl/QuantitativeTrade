@@ -1,9 +1,9 @@
-//! The daily chart card: moving averages, ranges, the readout and the
+//! The chart card: moving averages, ranges, the readout and the
 //! candles drawn on a canvas.
 
 use chrono::{Months, NaiveDate};
 use hc_ui::{
-    AMBER, BLUE, FALL, INK, LINE, MINT, MUTED, RISE, card, heading, muted, paint, segmented, trend,
+    AMBER, BLUE, FALL, INK, LINE, MINT, MUTED, RISE, card, muted, paint, segmented, trend,
 };
 use nsh_core::{
     TouchEvent, TouchPhase,
@@ -15,6 +15,9 @@ use super::{Part, State, format_amount, format_number, format_percent, retry, sy
 use crate::{home::Session, server::Chart};
 
 static RANGES: [&str; 4] = ["3月", "6月", "1年", "全部"];
+static PERIODS: [&str; 6] = ["日K线", "1分", "5分", "15分", "30分", "60分"];
+pub(super) const MINUTES: [Option<u8>; 6] = [None, Some(1), Some(5), Some(15), Some(30), Some(60)];
+static MINUTE_RANGES: [&str; 4] = ["60根", "120根", "240根", "全部"];
 static ADJUSTED: [&str; 2] = ["前复权", "不复权"];
 const MA_PERIODS: [usize; 3] = [5, 10, 20];
 const MA_COLORS: [Rgba; 3] = [AMBER, BLUE, MINT];
@@ -35,7 +38,6 @@ pub(super) fn chart_card(session: Session, state: State) -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .child(heading("日K线"))
                     .child(view().w(px(116.0)).child(segmented(
                         &ADJUSTED,
                         move || usize::from(!state.adjusted.get()),
@@ -45,10 +47,24 @@ pub(super) fn chart_card(session: Session, state: State) -> impl IntoElement {
                     .child(ma_legend()),
             )
             .child(segmented(
-                &RANGES,
-                move || state.range.get(),
-                move |index| select_range(state, index),
+                &PERIODS,
+                move || state.period.get(),
+                move |index| {
+                    if state.period.get() != index {
+                        state.period.set(index);
+                        select_range(state, 0);
+                        state.chart.set(Part::Loading);
+                        super::request_chart(session, state);
+                    }
+                },
             ))
+            .child(
+                when(
+                    move || state.period.get() == 0,
+                    move || range_buttons(state, &RANGES),
+                )
+                .otherwise(move || range_buttons(state, &MINUTE_RANGES)),
+            )
             .child(readout_view(state))
             .child(chart_body(session, state))
             .child(when(
@@ -66,13 +82,21 @@ pub(super) fn chart_card(session: Session, state: State) -> impl IntoElement {
     )
 }
 
+fn range_buttons(state: State, labels: &'static [&'static str]) -> impl IntoElement {
+    segmented(
+        labels,
+        move || state.range.get(),
+        move |index| select_range(state, index),
+    )
+}
+
 fn select_range(state: State, index: usize) {
     state.range.set(index);
     state.hover.set(None);
 }
 
 fn select_adjusted(session: Session, state: State, adjusted: bool) {
-    if state.adjusted.get() == adjusted || state.chart_task.busy.get() {
+    if state.adjusted.get() == adjusted {
         return;
     }
     state.adjusted.set(adjusted);
@@ -168,7 +192,7 @@ fn chart_body(session: Session, state: State) -> impl IntoElement {
                         .chart
                         .with(|part| matches!(part, Part::Ready(chart) if chart.close.is_empty()))
                 },
-                move || placeholder("暂无日线数据"),
+                move || placeholder("暂无 K 线数据"),
             )
             .otherwise(move || canvas_view(state))
         })
@@ -201,7 +225,7 @@ fn canvas_view(state: State) -> impl IntoElement {
     })
     .test_id("chart")
     .role(AccessibilityRole::Image)
-    .label("日K线图")
+    .label("K线图")
     .w_full()
     .h(px(HEIGHT))
     .on_layout(move |frame: &Bounds<Points>| area.set((frame.size.width.0, frame.size.height.0)))
@@ -248,13 +272,29 @@ struct Cell {
     color: Option<Rgba>,
 }
 
-/// The whole day the readout is about: the touched bar, else the last one.
+fn visible_start(chart: &Chart, range: usize) -> usize {
+    if chart.times.is_empty() {
+        return range_start(&chart.dates, range);
+    }
+    [60, 120, 240]
+        .get(range)
+        .map_or(0, |count| chart.close.len().saturating_sub(*count))
+}
+
+fn timestamp(chart: &Chart, index: usize) -> String {
+    let date = chart.dates[index];
+    match chart.times.get(index) {
+        Some(time) => date.and_time(*time).format("%m-%d %H:%M").to_string(),
+        None => date.to_string(),
+    }
+}
+
 fn selected(chart: &Chart, range: usize, hover: Option<usize>) -> Option<usize> {
     let count = chart.close.len();
     if count == 0 || chart.dates.len() != count {
         return None;
     }
-    let start = range_start(&chart.dates, range);
+    let start = visible_start(chart, range);
     match hover {
         Some(index) if index >= start && index < count => Some(index),
         _ => (count > start).then_some(count - 1),
@@ -292,8 +332,12 @@ fn readout(chart: &Chart, decimals: usize, range: usize, hover: Option<usize>) -
     let color = trend(percent);
     vec![
         Cell {
-            label: "日期",
-            value: chart.dates[index].to_string(),
+            label: if chart.times.is_empty() {
+                "日期"
+            } else {
+                "北京时间"
+            },
+            value: timestamp(chart, index),
             color: None,
         },
         Cell {
@@ -404,7 +448,7 @@ fn frame(
     {
         return None;
     }
-    let start = range_start(&chart.dates, range);
+    let start = visible_start(chart, range);
     let count = total - start;
     if count == 0 {
         return None;
@@ -627,10 +671,10 @@ fn draw(
         .fill_color(MUTED)
         .text_baseline(CanvasTextBaseline::Bottom)
         .text_align(CanvasTextAlign::Left)
-        .fill_text(&chart.dates[frame.start].to_string(), 0.0, height - 1.0);
+        .fill_text(&timestamp(chart, frame.start), 0.0, height - 1.0);
     if frame.count > 1 {
         painter = painter.text_align(CanvasTextAlign::Right).fill_text(
-            &chart.dates[chart.dates.len() - 1].to_string(),
+            &timestamp(chart, chart.dates.len() - 1),
             frame.plot_right,
             height - 1.0,
         );
@@ -700,6 +744,7 @@ mod tests {
         let mut chart = Chart {
             stale: false,
             dates: Vec::new(),
+            times: Vec::new(),
             open: Vec::new(),
             high: Vec::new(),
             low: Vec::new(),

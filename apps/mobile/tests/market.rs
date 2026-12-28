@@ -292,6 +292,30 @@ fn a_failing_chart_keeps_the_quote() {
 }
 
 #[test]
+fn switching_periods_shows_exchange_times_and_returns_to_daily_ranges() {
+    let mut minutes = chart(false);
+    minutes["dates"] = json!(vec!["2026-12-25"; 5]);
+    minutes["times"] = json!(["09:35:00", "09:40:00", "09:45:00", "09:50:00", "09:55:00"]);
+    let mut fixture = connect(vec![
+        health(),
+        ("GET /watchlist", 200, json!(["sh510300"])),
+        ("GET /quotes?symbols=sh510300", 200, json!([etf_quote()])),
+        (INDICES_ROUTE, 200, indices()),
+        ("GET /charts/sh510300?adjusted=true", 200, chart(false)),
+        ("GET /charts/sh510300?adjusted=true&minutes=5", 200, minutes),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("id:row-sh510300").unwrap();
+    app.press("id:row-sh510300").unwrap();
+    app.wait_for("2026-12-26").unwrap();
+    app.press("5分").unwrap();
+    app.wait_for("12-25 09:55").unwrap();
+    app.press("120根").unwrap();
+    app.press("日K线").unwrap();
+    app.wait_for("3月").unwrap();
+}
+
+#[test]
 fn switching_to_raw_prices_asks_again_and_says_when_stale() {
     let mut fixture = connect(vec![
         health(),

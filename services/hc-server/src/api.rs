@@ -1,3 +1,5 @@
+mod alerts;
+
 use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -10,13 +12,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::NaiveDate;
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use quant_core::{
-    adjust::adjustments,
+    adjust::{adjustments, cumulative},
     backtest::{self, BacktestConfig, BacktestResult},
     bar::{Bar, PRICE_SCALE},
     screener::{Screen, ScreenRow},
-    series::Series,
     strategy::{self, StrategySpec},
     template,
 };
@@ -25,7 +26,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     ai::Model,
-    market::{Instrument, Market, Quote, settled_day},
+    market::{Instrument, Market, MinuteBar, Quote, settled_day},
     store::{AiRun, History, SavedStrategy, Store},
     sync::{SyncStatus, Syncer, blocking},
 };
@@ -59,6 +60,45 @@ impl Services {
             sync,
             ai_turn: Semaphore::new(1),
         }
+    }
+
+    async fn minutes(
+        &self,
+        symbol: &str,
+        minutes: u8,
+        now: i64,
+    ) -> Result<(Vec<MinuteBar>, bool), ApiError> {
+        let expected = expected_end(beijing(now), minutes);
+        let fetched = self.store.minute_fetch(symbol, minutes)?;
+        let fresh = fetched.is_some_and(|(last, end)| {
+            last / 60 == now / 60 && (now - last < 15 || expected.is_none_or(|due| end >= due))
+        });
+        let mut stale = false;
+        let mut update = None;
+        if !fresh {
+            match self.market.minute_bars(symbol, minutes, now).await {
+                Ok(bars) => update = Some(bars),
+                Err(error) if fetched.is_some() => {
+                    eprintln!("{symbol} {minutes}m: keeping old data: {error}");
+                    stale = true;
+                }
+                Err(error) => return Err(ApiError(StatusCode::BAD_GATEWAY, error)),
+            }
+        }
+        let store = self.store.clone();
+        let symbol = symbol.to_owned();
+        let bars = blocking(move || {
+            if let Some(rows) = update {
+                store.save_minutes(&symbol, minutes, &rows, now)?;
+            }
+            store.minute_bars(&symbol, minutes)
+        })
+        .await?;
+        let late = expected.is_some_and(|due| {
+            bars.last()
+                .is_none_or(|row| row.bar.date.and_time(row.time) < due)
+        });
+        Ok((bars, stale || late))
     }
 
     /// Stored history, fetched again once a new trading day has settled.
@@ -131,7 +171,10 @@ impl From<rusqlite::Error> for ApiError {
 }
 
 pub fn routes(services: Arc<Services>) -> Router {
+    alerts::start(Arc::downgrade(&services));
     Router::new()
+        .route("/api/v1/alerts", get(alerts::list).post(alerts::configure))
+        .route("/api/v1/alerts/{id}/ack", post(alerts::ack))
         .route("/api/v1/health", get(health))
         .route("/api/v1/instruments", get(instruments))
         .route("/api/v1/quotes", get(quotes))
@@ -151,6 +194,7 @@ pub fn routes(services: Arc<Services>) -> Router {
 
 #[derive(Serialize)]
 struct Health {
+    minute_alerts: bool,
     service: &'static str,
     version: &'static str,
     /// The AI model in use, if one is set up.
@@ -159,6 +203,7 @@ struct Health {
 
 async fn health(State(services): Shared) -> Json<Health> {
     Json(Health {
+        minute_alerts: true,
         service: "hc-server",
         version: env!("CARGO_PKG_VERSION"),
         model: services.model.as_ref().map(|model| model.name.clone()),
@@ -218,6 +263,7 @@ async fn set_watchlist(
 
 #[derive(Deserialize)]
 struct ChartQuery {
+    minutes: Option<u8>,
     /// Adjusts history to today's price, which stays the real one.
     #[serde(default)]
     adjusted: bool,
@@ -227,6 +273,8 @@ struct ChartQuery {
 #[derive(Serialize)]
 struct Chart {
     stale: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    times: Vec<NaiveTime>,
     dates: Vec<NaiveDate>,
     open: Vec<f64>,
     high: Vec<f64>,
@@ -241,11 +289,26 @@ async fn chart(
     Query(query): Query<ChartQuery>,
 ) -> Reply<Chart> {
     check_symbol(&symbol)?;
-    let (history, stale) = services.history(&symbol).await?;
-    let bars = &history.bars;
+    let (bars, times, factors, stale) = if let Some(minutes) = query.minutes {
+        check_minutes(minutes)?;
+        let (rows, mut stale) = services.minutes(&symbol, minutes, unix_now()).await?;
+        let (bars, times): (Vec<_>, Vec<_>) =
+            rows.into_iter().map(|row| (row.bar, row.time)).unzip();
+        let factors = if query.adjusted {
+            let (history, old) = services.history(&symbol).await?;
+            stale |= old;
+            history.factors
+        } else {
+            Vec::new()
+        };
+        (bars, times, factors, stale)
+    } else {
+        let (history, stale) = services.history(&symbol).await?;
+        (history.bars, Vec::new(), history.factors, stale)
+    };
     let factors = if query.adjusted {
-        let adjustments = adjustments(bars, &history.factors).map_err(ApiError::bad)?;
-        Series::new(bars, &adjustments).factors
+        let adjustments = adjustments(&bars, &factors).map_err(ApiError::bad)?;
+        cumulative(bars.len(), &adjustments)
     } else {
         vec![1.0; bars.len()]
     };
@@ -261,6 +324,7 @@ async fn chart(
     };
     Ok(Json(Chart {
         stale,
+        times,
         dates: bars.iter().map(|bar| bar.date).collect(),
         open: prices(|bar| bar.open),
         high: prices(|bar| bar.high),
@@ -268,6 +332,34 @@ async fn chart(
         close: prices(|bar| bar.close),
         volume: bars.iter().map(|bar| bar.volume).collect(),
     }))
+}
+
+fn beijing(now: i64) -> NaiveDateTime {
+    DateTime::from_timestamp(now + 8 * 3600, 0)
+        .unwrap()
+        .naive_utc()
+}
+
+fn expected_end(now: NaiveDateTime, minutes: u8) -> Option<NaiveDateTime> {
+    if now.weekday().number_from_monday() > 5 {
+        return None;
+    }
+    let clock = now.hour() * 60 + now.minute();
+    let period = u32::from(minutes);
+    let end = match clock {
+        571..=700 if clock >= 570 + period => 570 + (clock.min(690) - 570) / period * period,
+        781..=915 if clock >= 780 + period => 780 + (clock.min(900) - 780) / period * period,
+        _ => return None,
+    };
+    now.date().and_hms_opt(end / 60, end % 60, 0)
+}
+
+fn check_minutes(minutes: u8) -> Result<(), ApiError> {
+    if matches!(minutes, 1 | 5 | 15 | 30 | 60) {
+        Ok(())
+    } else {
+        Err(ApiError::bad("分钟周期仅支持 1、5、15、30、60"))
+    }
 }
 
 /// A strategy with its rules in words.

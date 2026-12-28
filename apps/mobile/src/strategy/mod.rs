@@ -827,6 +827,17 @@ fn strategy_body(session: Session, state: State) -> impl IntoElement {
             .text_color(MUTED)
             .tabular_nums(),
         )
+        .child(when(
+            move || session.health.with(|health| health.minute_alerts) && !is_unsaved(state),
+            move || {
+                session.alerts.settings(session, move || {
+                    state.current.with(|current| {
+                        let current = current.as_ref()?;
+                        Some((current.id?, current.version?))
+                    })
+                })
+            },
+        ))
         .child(rules_card(state))
         .child(params_card(state))
         .child(revise_card(session, state))

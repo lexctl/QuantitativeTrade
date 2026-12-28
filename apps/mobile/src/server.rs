@@ -1,6 +1,6 @@
 //! The server's API, as the app uses it.
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use nsh_core::prelude::*;
 use quant_core::{
     backtest::BacktestResult,
@@ -18,9 +18,38 @@ pub struct Server {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Health {
+    #[serde(default)]
+    pub minute_alerts: bool,
     pub service: String,
     pub version: String,
     pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct Inbox {
+    pub alerts: Vec<Alert>,
+    pub monitors: Vec<Monitor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Monitor {
+    pub strategy_id: i64,
+    pub version: i64,
+    pub minutes: u8,
+    pub last_bar: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Alert {
+    pub id: i64,
+    pub name: String,
+    pub symbol: String,
+    pub version: i64,
+    pub minutes: u8,
+    pub end_time: String,
+    pub side: String,
+    pub price: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -52,12 +81,14 @@ pub struct Quote {
     pub market_cap: Option<f64>,
 }
 
-/// Daily bars in columns, oldest first; volume in shares.
+/// Bars in columns, oldest first; volume in shares.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Chart {
     /// The data could not be brought up to date.
     pub stale: bool,
     pub dates: Vec<NaiveDate>,
+    #[serde(default)]
+    pub times: Vec<NaiveTime>,
     pub open: Vec<f64>,
     pub high: Vec<f64>,
     pub low: Vec<f64>,
@@ -173,9 +204,31 @@ impl Server {
     }
 
     /// `adjusted` history leads up to today's real price without gaps.
-    pub async fn chart(&self, symbol: &str, adjusted: bool) -> Result<Chart, String> {
-        self.get(&format!("/charts/{symbol}?adjusted={adjusted}"))
-            .await
+    pub async fn chart(
+        &self,
+        symbol: &str,
+        adjusted: bool,
+        minutes: Option<u8>,
+    ) -> Result<Chart, String> {
+        let mut path = format!("/charts/{symbol}?adjusted={adjusted}");
+        if let Some(minutes) = minutes {
+            path.push_str(&format!("&minutes={minutes}"));
+        }
+        let chart: Chart = self.get(&path).await?;
+        let count = chart.dates.len();
+        if minutes.is_some() && count > 0 && chart.times.is_empty() {
+            return Err("当前服务未提供分钟线，请更新服务端".to_owned());
+        }
+        if chart.times.len() != if minutes.is_some() { count } else { 0 }
+            || chart.open.len() != count
+            || chart.high.len() != count
+            || chart.low.len() != count
+            || chart.close.len() != count
+            || chart.volume.len() != count
+        {
+            return Err("K 线数据列长度不一致".to_owned());
+        }
+        Ok(chart)
     }
 
     pub async fn watchlist(&self) -> Result<Vec<String>, String> {
@@ -192,6 +245,27 @@ impl Server {
 
     pub async fn templates(&self, symbol: &str) -> Result<Vec<Explained>, String> {
         self.get(&format!("/templates?symbol={symbol}")).await
+    }
+
+    pub async fn inbox(&self) -> Result<Inbox, String> {
+        self.get("/alerts").await
+    }
+
+    pub async fn monitor(
+        &self,
+        strategy_id: i64,
+        version: i64,
+        minutes: u8,
+    ) -> Result<Inbox, String> {
+        self.post(
+            "/alerts",
+            json!({"strategy_id":strategy_id,"version":version,"minutes":minutes}),
+        )
+        .await
+    }
+
+    pub async fn acknowledge(&self, id: i64) -> Result<Inbox, String> {
+        self.post(&format!("/alerts/{id}/ack"), json!({})).await
     }
 
     pub async fn strategies(&self) -> Result<Vec<Saved>, String> {

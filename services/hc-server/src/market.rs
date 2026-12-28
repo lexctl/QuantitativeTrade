@@ -1,9 +1,9 @@
-//! Free daily data from Sina and symbol search from Tencent. None of it is an
+//! Free market data from Sina and symbol search from Tencent. None of it is an
 //! official API, so every reply is checked before it is kept.
 
 use std::{collections::HashMap, time::Duration};
 
-use chrono::{DateTime, NaiveDate};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use quant_core::{
     adjust::Factor,
     bar::{Bar, parse_price},
@@ -12,8 +12,13 @@ use quant_core::{
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-/// The most daily bars Sina returns, about four years.
-const MAX_BARS: usize = 1023;
+pub(crate) const MAX_BARS: usize = 1023;
+
+#[derive(Debug, PartialEq)]
+pub struct MinuteBar {
+    pub time: NaiveTime,
+    pub bar: Bar,
+}
 /// The most the list endpoint gives per page.
 const LIST_PAGE: u32 = 100;
 const MAX_ATTEMPTS: u32 = 3;
@@ -174,8 +179,7 @@ impl Market {
         Ok((bars?, factors?))
     }
 
-    /// Unadjusted bars in date order, with today's only once it is settled.
-    pub async fn bars(&self, symbol: &str, now: i64) -> Result<Vec<Bar>, String> {
+    async fn klines(&self, symbol: &str, scale: &str) -> Result<String, String> {
         let url = format!(
             "{}/cn/api/json_v2.php/CN_MarketDataService.getKLineData",
             self.urls.bars
@@ -183,11 +187,25 @@ impl Market {
         let datalen = MAX_BARS.to_string();
         let query = [
             ("symbol", symbol),
-            ("scale", "240"),
+            ("scale", scale),
             ("ma", "no"),
             ("datalen", &datalen),
         ];
-        let mut bars = parse_bars(&self.get(&url, &query).await?)?;
+        self.get(&url, &query).await
+    }
+
+    pub async fn minute_bars(
+        &self,
+        symbol: &str,
+        minutes: u8,
+        now: i64,
+    ) -> Result<Vec<MinuteBar>, String> {
+        let text = self.klines(symbol, &minutes.to_string()).await?;
+        parse_minutes(&text, now)
+    }
+
+    pub async fn bars(&self, symbol: &str, now: i64) -> Result<Vec<Bar>, String> {
+        let mut bars = parse_bars(&self.klines(symbol, "240").await?)?;
         let settled = settled_day(now);
         bars.retain(|bar| bar.date <= settled);
         if bars.is_empty() {
@@ -262,38 +280,76 @@ pub fn settled_day(now: i64) -> NaiveDate {
         .date_naive()
 }
 
-fn parse_bars(text: &str) -> Result<Vec<Bar>, String> {
-    #[derive(Deserialize)]
-    struct Row {
-        day: NaiveDate,
-        open: String,
-        high: String,
-        low: String,
-        close: String,
-        volume: String,
-    }
-    // An unknown symbol gives `null`.
-    let rows: Option<Vec<Row>> =
-        serde_json::from_str(text).map_err(|error| format!("日线格式已变化：{error}"))?;
-    let mut bars: Vec<Bar> = Vec::new();
-    for row in rows.unwrap_or_default() {
-        let volume: i64 = row
+#[derive(Deserialize)]
+struct KlineRow {
+    day: String,
+    open: String,
+    high: String,
+    low: String,
+    close: String,
+    volume: String,
+}
+
+impl KlineRow {
+    fn bar(&self, date: NaiveDate) -> Result<Option<Bar>, String> {
+        let volume: i64 = self
             .volume
             .parse()
-            .map_err(|_| format!("{}: bad volume {:?}", row.day, row.volume))?;
-        // A few halted days have a row with only the last close in it.
-        if volume == 0 && parse_price(&row.open)? == 0 {
-            continue;
+            .map_err(|_| format!("{}: bad volume {:?}", self.day, self.volume))?;
+        let open = parse_price(&self.open)?;
+        if volume == 0 && open == 0 {
+            return Ok(None);
         }
         let bar = Bar {
-            date: row.day,
-            open: parse_price(&row.open)?,
-            high: parse_price(&row.high)?,
-            low: parse_price(&row.low)?,
-            close: parse_price(&row.close)?,
+            date,
+            open,
+            high: parse_price(&self.high)?,
+            low: parse_price(&self.low)?,
+            close: parse_price(&self.close)?,
             volume,
         };
         bar.check()?;
+        Ok(Some(bar))
+    }
+}
+
+fn parse_minutes(text: &str, now: i64) -> Result<Vec<MinuteBar>, String> {
+    let rows: Option<Vec<KlineRow>> =
+        serde_json::from_str(text).map_err(|error| format!("分钟线格式已变化：{error}"))?;
+    let mut bars = Vec::new();
+    let mut previous = None;
+    for row in rows.unwrap_or_default() {
+        let end = NaiveDateTime::parse_from_str(&row.day, "%Y-%m-%d %H:%M:%S")
+            .map_err(|_| format!("分钟线时间异常：{}", row.day))?;
+        if previous.is_some_and(|last| last >= end) {
+            return Err(format!("分钟线时间重复或乱序：{end}"));
+        }
+        previous = Some(end);
+        if end.and_utc().timestamp() <= now + 8 * 3600
+            && let Some(bar) = row.bar(end.date())?
+        {
+            bars.push(MinuteBar {
+                time: end.time(),
+                bar,
+            });
+        }
+    }
+    if bars.is_empty() {
+        return Err("暂无已收盘的分钟线".to_owned());
+    }
+    Ok(bars)
+}
+
+fn parse_bars(text: &str) -> Result<Vec<Bar>, String> {
+    let rows: Option<Vec<KlineRow>> =
+        serde_json::from_str(text).map_err(|error| format!("日线格式已变化：{error}"))?;
+    let mut bars: Vec<Bar> = Vec::new();
+    for row in rows.unwrap_or_default() {
+        let date = row
+            .day
+            .parse()
+            .map_err(|_| format!("日线日期异常：{}", row.day))?;
+        let Some(bar) = row.bar(date)? else { continue };
         if bars.last().is_some_and(|last| last.date >= bar.date) {
             return Err(format!("{}: days are out of order", bar.date));
         }
@@ -462,6 +518,16 @@ mod tests {
             )
         };
         let good = row("2026-12-25", "4.026");
+        let first = row("2026-12-28 09:31:00", "4.026");
+        let next = row("2026-12-28 09:32:00", "4.026");
+        let now = 1_798_443_000 - (6 * 3600 - 60);
+        assert_eq!(
+            parse_minutes(&format!("[{first},{next}]"), now)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(parse_minutes(&format!("[{first},{first}]"), now).is_err());
         let bars = parse_bars(&format!("[{good}]")).unwrap();
         assert_eq!((bars[0].open, bars[0].volume), (4_002, 936_467_332));
         assert_eq!(parse_bars("null"), Ok(Vec::new()));

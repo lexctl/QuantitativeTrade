@@ -406,6 +406,52 @@ fn templates_can_start_a_strategy() {
 }
 
 #[test]
+fn minute_alerts_can_be_read_and_enabled_for_a_saved_version() {
+    let mut server = health();
+    server.2["minute_alerts"] = json!(true);
+    let mut fixture = connect(vec![
+        server,
+        (
+            "GET /strategies",
+            200,
+            json!([{"id":4,"version":1,"spec":template::macd("sh510300"),"created_at":2}]),
+        ),
+        (
+            "GET /alerts",
+            200,
+            json!({"monitors":[],"alerts":[{"id":3,"name":"MACD","symbol":"sh510300","version":1,"minutes":5,"side":"buy","price":4.123,"end_time":"2026-12-25 09:55:00"}]}),
+        ),
+        (
+            "POST /alerts/3/ack",
+            200,
+            json!({"monitors":[],"alerts":[]}),
+        ),
+        (
+            "POST /alerts",
+            200,
+            json!({"monitors":[{"strategy_id":4,"version":1,"minutes":5}],"alerts":[]}),
+        ),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("买点 · sh510300 · 5分 · 4.123").unwrap();
+    app.press("已读").unwrap();
+    open_strategy_tab(app);
+    app.wait_for("id:saved-4").unwrap();
+    app.press("id:saved-4").unwrap();
+    app.wait_for("分钟买卖点提醒").unwrap();
+    app.press("5分").unwrap();
+    app.wait_for("已开启，等待行情").unwrap();
+    assert!(!app.shows("已读"));
+    assert!(
+        fixture
+            .network
+            .requests()
+            .iter()
+            .any(|request| body(request).contains("\"minutes\":5"))
+    );
+}
+
+#[test]
 fn a_saved_strategy_opens_with_its_rules() {
     let dual = template::dual_ma("sh510300");
     let macd = template::macd("sh510300");

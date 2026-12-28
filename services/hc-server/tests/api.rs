@@ -37,8 +37,16 @@ struct Upstream {
     market_requests: Mutex<usize>,
 }
 
-async fn daily_bars(State(upstream): State<Arc<Upstream>>) -> Json<Value> {
+async fn market_bars(
+    State(upstream): State<Arc<Upstream>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Json<Value> {
     *upstream.market_requests.lock().unwrap() += 1;
+    if params["scale"] != "240" {
+        return Json(json!(["2024-05-31 15:00:00", "2024-06-03 10:30:00", "2024-06-03 11:30:00"].map(|day| json!({
+            "day":day, "open":"4.001", "high":"4.1", "low":"3.98", "close":"4.002", "volume":params["scale"]
+        }))));
+    }
     let first = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
     let rows = (0..300u64).map(|i| {
         let close = 4.0 + (i as f64 / 9.0).sin() * 0.5;
@@ -110,7 +118,7 @@ impl Fixture {
         let router = Router::new()
             .route(
                 "/cn/api/json_v2.php/CN_MarketDataService.getKLineData",
-                get(daily_bars),
+                get(market_bars),
             )
             .route(
                 "/realstock/company/{*file}",
@@ -368,6 +376,40 @@ async fn the_watchlist_keeps_its_order_and_can_be_emptied() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(put(json!([])).await, (StatusCode::OK, json!([])));
+}
+
+#[tokio::test]
+async fn minute_charts_and_monitor_settings_follow_the_selected_period() {
+    let fixture = Fixture::new(&[]).await;
+    for period in [1, 5, 15, 30, 60] {
+        let (status, chart) = fixture
+            .get(&format!(
+                "/api/v1/charts/sh510300?minutes={period}&adjusted=true"
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chart}");
+        assert_eq!(chart["times"], json!(["15:00:00", "10:30:00", "11:30:00"]));
+        assert_eq!(chart["volume"][1], period);
+        assert_eq!(chart["close"], json!([2.001, 4.002, 4.002]));
+    }
+    assert_eq!(
+        fixture.get("/api/v1/charts/sh510300?minutes=2").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    fixture
+        .post("/api/v1/strategies", json!({"spec":dual_ma()}))
+        .await;
+    let setting = |minutes| json!({"strategy_id":1,"version":1,"minutes":minutes});
+    let (_, inbox) = fixture.post("/api/v1/alerts", setting(5)).await;
+    assert_eq!(inbox["monitors"][0]["minutes"], 5, "{inbox}");
+    assert_eq!(
+        fixture.post("/api/v1/alerts", setting(3)).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        fixture.post("/api/v1/alerts", setting(0)).await.1["monitors"],
+        json!([])
+    );
 }
 
 #[tokio::test]

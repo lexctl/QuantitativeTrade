@@ -1,14 +1,16 @@
+pub(crate) mod alerts;
+
 use std::{
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 use quant_core::{adjust::Factor, bar::Bar, screener::ScreenRow, strategy::StrategySpec};
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, params, types::Type};
 use serde::Serialize;
 
-use crate::market::{Kind, Listing};
+use crate::market::{Kind, Listing, MAX_BARS, MinuteBar};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS bars (
@@ -16,6 +18,16 @@ CREATE TABLE IF NOT EXISTS bars (
     open INTEGER NOT NULL, high INTEGER NOT NULL, low INTEGER NOT NULL,
     close INTEGER NOT NULL, volume INTEGER NOT NULL,
     PRIMARY KEY (symbol, date)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS minute_bars (
+    symbol TEXT NOT NULL, minutes INTEGER NOT NULL, end_time TEXT NOT NULL,
+    open INTEGER NOT NULL, high INTEGER NOT NULL, low INTEGER NOT NULL,
+    close INTEGER NOT NULL, volume INTEGER NOT NULL,
+    PRIMARY KEY (symbol, minutes, end_time)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS minute_fetches (
+    symbol TEXT NOT NULL, minutes INTEGER NOT NULL, fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (symbol, minutes)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS factors (
     symbol TEXT NOT NULL, position INTEGER NOT NULL, ex_date TEXT NOT NULL,
@@ -39,6 +51,16 @@ CREATE TABLE IF NOT EXISTS strategy_versions (
     strategy_id INTEGER NOT NULL, version INTEGER NOT NULL,
     spec TEXT NOT NULL, created_at INTEGER NOT NULL,
     PRIMARY KEY (strategy_id, version)
+);
+CREATE TABLE IF NOT EXISTS monitors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, strategy_id INTEGER UNIQUE NOT NULL,
+    version INTEGER NOT NULL, minutes INTEGER NOT NULL, cursor TEXT NOT NULL,
+    last_bar TEXT, error TEXT
+);
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, strategy_id INTEGER NOT NULL, version INTEGER NOT NULL,
+    minutes INTEGER NOT NULL, end_time TEXT NOT NULL, side TEXT NOT NULL, price REAL NOT NULL,
+    UNIQUE(strategy_id, version, minutes, end_time, side)
 );
 CREATE TABLE IF NOT EXISTS watchlist (
     symbol TEXT PRIMARY KEY, position INTEGER NOT NULL
@@ -181,6 +203,81 @@ impl Store {
                 "INSERT OR REPLACE INTO fetches VALUES (?1, ?2)",
                 params![symbol, history.fetched_at],
             )?;
+        }
+        tx.commit()
+    }
+
+    pub fn minute_fetch(&self, symbol: &str, minutes: u8) -> Result<Option<(i64, NaiveDateTime)>> {
+        self.lock()
+            .query_row(
+                "SELECT fetched_at, end_time FROM minute_fetches JOIN minute_bars USING(symbol, minutes)
+                 WHERE symbol = ?1 AND minutes = ?2 ORDER BY end_time DESC LIMIT 1",
+                params![symbol, minutes],
+                |row| Ok((row.get(0)?, parsed(1, &row.get::<_, String>(1)?)?)),
+            )
+            .optional()
+    }
+
+    pub fn minute_bars(&self, symbol: &str, minutes: u8) -> Result<Vec<MinuteBar>> {
+        let db = self.lock();
+        let mut rows = db
+            .prepare(
+                "SELECT end_time, open, high, low, close, volume FROM minute_bars
+             WHERE symbol = ?1 AND minutes = ?2 ORDER BY end_time DESC LIMIT ?3",
+            )?
+            .query_map(params![symbol, minutes, MAX_BARS], |row| {
+                let end: NaiveDateTime = parsed(0, &row.get::<_, String>(0)?)?;
+                Ok(MinuteBar {
+                    time: end.time(),
+                    bar: Bar {
+                        date: end.date(),
+                        open: row.get(1)?,
+                        high: row.get(2)?,
+                        low: row.get(3)?,
+                        close: row.get(4)?,
+                        volume: row.get(5)?,
+                    },
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    pub fn save_minutes(
+        &self,
+        symbol: &str,
+        minutes: u8,
+        bars: &[MinuteBar],
+        fetched_at: i64,
+    ) -> Result<()> {
+        let mut db = self.lock();
+        let tx = db.transaction()?;
+        let updated = tx.execute(
+            "INSERT INTO minute_fetches VALUES (?1, ?2, ?3)
+             ON CONFLICT(symbol, minutes) DO UPDATE SET fetched_at = excluded.fetched_at
+             WHERE excluded.fetched_at > minute_fetches.fetched_at",
+            params![symbol, minutes, fetched_at],
+        )?;
+        if updated > 0 {
+            let mut insert = tx.prepare(
+                "INSERT INTO minute_bars VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(symbol, minutes, end_time) DO UPDATE SET
+                 open = excluded.open, high = excluded.high, low = excluded.low,
+                 close = excluded.close, volume = excluded.volume
+                 WHERE (open, high, low, close, volume) IS NOT
+                 (excluded.open, excluded.high, excluded.low, excluded.close, excluded.volume)",
+            )?;
+            for MinuteBar { time, bar } in bars {
+                let end = bar
+                    .date
+                    .and_time(*time)
+                    .format("%Y-%m-%dT%H:%M:%S")
+                    .to_string();
+                insert.execute(params![
+                    symbol, minutes, end, bar.open, bar.high, bar.low, bar.close, bar.volume
+                ])?;
+            }
         }
         tx.commit()
     }
@@ -347,6 +444,7 @@ impl Store {
             "INSERT INTO strategy_versions VALUES (?1, ?2, ?3, ?4)",
             params![id, version, to_json(spec), now],
         )?;
+        tx.execute("DELETE FROM monitors WHERE strategy_id = ?1", [id])?;
         tx.commit()?;
         Ok(Some(SavedStrategy {
             id,
