@@ -1,0 +1,9 @@
+{
+  "name": "HcApp 管理",
+  "id": "com.hcapp.admin",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "appearance": "dark"
+}

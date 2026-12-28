@@ -1,0 +1,531 @@
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State, rejection::JsonRejection},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use chrono::NaiveDate;
+use quant_core::{
+    adjust::adjustments,
+    backtest::{self, BacktestConfig, BacktestResult},
+    bar::{Bar, PRICE_SCALE},
+    screener::{Screen, ScreenRow},
+    series::Series,
+    strategy::{self, StrategySpec},
+    template,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+
+use crate::{
+    ai::Model,
+    market::{Instrument, Market, Quote, settled_day},
+    store::{AiRun, History, SavedStrategy, Store},
+    sync::{SyncStatus, Syncer, blocking},
+};
+
+const MAX_REQUEST: usize = 2_000;
+const MAX_SYMBOLS: usize = 200;
+/// Between a sync's requests; the first one takes about an hour with it.
+const SYNC_PAUSE: Duration = Duration::from_millis(300);
+
+pub struct Services {
+    pub store: Store,
+    pub market: Market,
+    pub model: Option<Model>,
+    pub sync: Syncer,
+    /// One model request at a time: a home GPU cannot serve more.
+    ai_turn: Semaphore,
+}
+
+impl Services {
+    pub fn new(store: Store, market: Market, model: Option<Model>) -> Self {
+        let sync = Syncer::new(store.clone(), Arc::new(market.clone()), SYNC_PAUSE);
+        Self::with_sync(store, market, sync, model)
+    }
+
+    /// Takes the syncer as built, so tests can give it a fake source.
+    pub fn with_sync(store: Store, market: Market, sync: Syncer, model: Option<Model>) -> Self {
+        Self {
+            store,
+            market,
+            model,
+            sync,
+            ai_turn: Semaphore::new(1),
+        }
+    }
+
+    /// Stored history, fetched again once a new trading day has settled.
+    /// The flag tells that this failed and the data is old.
+    async fn history(&self, symbol: &str) -> Result<(History, bool), ApiError> {
+        let now = unix_now();
+        let stored = self.store.history(symbol)?;
+        if let Some(history) = &stored
+            && settled_day(history.fetched_at) == settled_day(now)
+        {
+            return Ok((stored.expect("checked above"), false));
+        }
+        let fetched = async {
+            Ok::<_, String>(History {
+                bars: self.market.bars(symbol, now).await?,
+                factors: self.market.factors(symbol).await?,
+                fetched_at: now,
+            })
+        };
+        match (fetched.await, stored) {
+            (Ok(history), _) => {
+                self.store.save_history(symbol, &history)?;
+                // Read back, as older bars may be stored than were fetched.
+                let history = self.store.history(symbol)?.unwrap_or(history);
+                Ok((history, false))
+            }
+            (Err(error), Some(stored)) => {
+                eprintln!("{symbol}: keeping old data: {error}");
+                Ok((stored, true))
+            }
+            (Err(error), None) => Err(ApiError(StatusCode::BAD_GATEWAY, error)),
+        }
+    }
+}
+
+type Shared = State<Arc<Services>>;
+type Reply<T> = Result<Json<T>, ApiError>;
+
+pub struct ApiError(StatusCode, String);
+
+impl ApiError {
+    fn bad(message: impl Into<String>) -> Self {
+        Self(StatusCode::UNPROCESSABLE_ENTITY, message.into())
+    }
+
+    fn internal(message: String) -> Self {
+        eprintln!("{message}");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, message)
+    }
+
+    fn missing() -> Self {
+        Self(StatusCode::NOT_FOUND, "没有找到".to_owned())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(error: rusqlite::Error) -> Self {
+        eprintln!("database: {error}");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "数据库读写失败，请查看服务日志".to_owned(),
+        )
+    }
+}
+
+pub fn routes(services: Arc<Services>) -> Router {
+    Router::new()
+        .route("/api/v1/health", get(health))
+        .route("/api/v1/instruments", get(instruments))
+        .route("/api/v1/quotes", get(quotes))
+        .route("/api/v1/charts/{symbol}", get(chart))
+        .route("/api/v1/watchlist", get(watchlist).put(set_watchlist))
+        .route("/api/v1/templates", get(templates))
+        .route("/api/v1/strategies", get(strategies).post(save_strategy))
+        .route("/api/v1/backtests", post(run_backtest))
+        .route("/api/v1/screener/query", post(screen_query))
+        .route("/api/v1/screener/sync", post(start_sync))
+        .route("/api/v1/screener/status", get(sync_status))
+        .route("/api/v1/ai/drafts", post(start_draft))
+        .route("/api/v1/ai/drafts/{id}", get(draft))
+        .fallback(async || ApiError::missing())
+        .with_state(services)
+}
+
+#[derive(Serialize)]
+struct Health {
+    service: &'static str,
+    version: &'static str,
+    /// The AI model in use, if one is set up.
+    model: Option<String>,
+}
+
+async fn health(State(services): Shared) -> Json<Health> {
+    Json(Health {
+        service: "hc-server",
+        version: env!("CARGO_PKG_VERSION"),
+        model: services.model.as_ref().map(|model| model.name.clone()),
+    })
+}
+
+#[derive(Deserialize)]
+struct Search {
+    q: String,
+}
+
+async fn instruments(
+    State(services): Shared,
+    Query(search): Query<Search>,
+) -> Reply<Vec<Instrument>> {
+    let query = search.q.trim();
+    if query.is_empty() || query.chars().count() > 20 {
+        return Err(ApiError::bad("请输入 1 到 20 个字的代码或名称"));
+    }
+    services
+        .market
+        .search(query)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError(StatusCode::BAD_GATEWAY, error))
+}
+
+#[derive(Deserialize)]
+struct Symbols {
+    /// Separated by commas.
+    symbols: String,
+}
+
+async fn quotes(State(services): Shared, Query(query): Query<Symbols>) -> Reply<Vec<Quote>> {
+    let symbols: Vec<String> = query.symbols.split(',').map(str::to_owned).collect();
+    check_symbols(&symbols)?;
+    services
+        .market
+        .quotes(&symbols)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError(StatusCode::BAD_GATEWAY, error))
+}
+
+async fn watchlist(State(services): Shared) -> Reply<Vec<String>> {
+    Ok(Json(services.store.watchlist()?))
+}
+
+async fn set_watchlist(
+    State(services): Shared,
+    Json(symbols): Json<Vec<String>>,
+) -> Reply<Vec<String>> {
+    check_symbols(&symbols)?;
+    services.store.set_watchlist(&symbols)?;
+    Ok(Json(services.store.watchlist()?))
+}
+
+#[derive(Deserialize)]
+struct ChartQuery {
+    /// Adjusts history to today's price, which stays the real one.
+    #[serde(default)]
+    adjusted: bool,
+}
+
+/// Columns, oldest first.
+#[derive(Serialize)]
+struct Chart {
+    stale: bool,
+    dates: Vec<NaiveDate>,
+    open: Vec<f64>,
+    high: Vec<f64>,
+    low: Vec<f64>,
+    close: Vec<f64>,
+    volume: Vec<i64>,
+}
+
+async fn chart(
+    State(services): Shared,
+    Path(symbol): Path<String>,
+    Query(query): Query<ChartQuery>,
+) -> Reply<Chart> {
+    check_symbol(&symbol)?;
+    let (history, stale) = services.history(&symbol).await?;
+    let bars = &history.bars;
+    let factors = if query.adjusted {
+        let adjustments = adjustments(bars, &history.factors).map_err(ApiError::bad)?;
+        Series::new(bars, &adjustments).factors
+    } else {
+        vec![1.0; bars.len()]
+    };
+    let last = factors.last().copied().unwrap_or(1.0);
+    let prices = |price: fn(&Bar) -> i64| {
+        bars.iter()
+            .zip(&factors)
+            .map(|(bar, factor)| {
+                let value = price(bar) as f64 * factor / last;
+                value.round() / PRICE_SCALE
+            })
+            .collect()
+    };
+    Ok(Json(Chart {
+        stale,
+        dates: bars.iter().map(|bar| bar.date).collect(),
+        open: prices(|bar| bar.open),
+        high: prices(|bar| bar.high),
+        low: prices(|bar| bar.low),
+        close: prices(|bar| bar.close),
+        volume: bars.iter().map(|bar| bar.volume).collect(),
+    }))
+}
+
+/// A strategy with its rules in words.
+#[derive(Serialize)]
+struct Explained {
+    rules: Vec<String>,
+    spec: StrategySpec,
+}
+
+#[derive(Deserialize)]
+struct Symbol {
+    symbol: String,
+}
+
+async fn templates(Query(Symbol { symbol }): Query<Symbol>) -> Reply<Vec<Explained>> {
+    check_symbol(&symbol)?;
+    Ok(Json(
+        template::all(&symbol)
+            .into_iter()
+            .map(|spec| Explained {
+                rules: strategy::explain(&spec),
+                spec,
+            })
+            .collect(),
+    ))
+}
+
+async fn strategies(State(services): Shared) -> Reply<Vec<SavedStrategy>> {
+    Ok(Json(services.store.strategies()?))
+}
+
+#[derive(Deserialize)]
+struct SaveStrategy {
+    /// Adds a version to this strategy instead of making a new one.
+    id: Option<i64>,
+    spec: StrategySpec,
+}
+
+async fn save_strategy(
+    State(services): Shared,
+    Json(request): Json<SaveStrategy>,
+) -> Reply<SavedStrategy> {
+    check_spec(&request.spec)?;
+    services
+        .store
+        .save_strategy(request.id, &request.spec, unix_now())?
+        .map(Json)
+        .ok_or_else(ApiError::missing)
+}
+
+#[derive(Deserialize)]
+struct BacktestRequest {
+    spec: StrategySpec,
+    start: Option<NaiveDate>,
+    initial_cash: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct BacktestReport {
+    rules: Vec<String>,
+    /// The last trading day in the data.
+    as_of: NaiveDate,
+    /// The data could not be brought up to date.
+    stale: bool,
+    #[serde(flatten)]
+    result: BacktestResult,
+}
+
+async fn run_backtest(
+    State(services): Shared,
+    Json(request): Json<BacktestRequest>,
+) -> Reply<BacktestReport> {
+    let BacktestRequest {
+        spec,
+        start,
+        initial_cash,
+    } = request;
+    check_spec(&spec)?;
+    let (history, stale) = services.history(&spec.symbol).await?;
+    let mut config = BacktestConfig {
+        start,
+        ..BacktestConfig::default()
+    };
+    if let Some(cash) = initial_cash {
+        config.initial_cash = cash;
+    }
+    let adjustments = adjustments(&history.bars, &history.factors).map_err(ApiError::bad)?;
+    let result =
+        backtest::run(&spec, &history.bars, &adjustments, &config).map_err(ApiError::bad)?;
+    Ok(Json(BacktestReport {
+        rules: strategy::explain(&spec),
+        as_of: history.bars.last().expect("a backtest has bars").date,
+        stale,
+        result,
+    }))
+}
+
+/// Rows of the newest screening day, filtered and sorted by the request.
+#[derive(Serialize)]
+struct ScreenReply {
+    as_of: NaiveDate,
+    /// How many rows match, before the limit.
+    total: usize,
+    rows: Vec<ScreenRow>,
+}
+
+async fn screen_query(
+    State(services): Shared,
+    request: Result<Json<Screen>, JsonRejection>,
+) -> Reply<ScreenReply> {
+    let Json(screen) = request
+        .map_err(|rejection| ApiError::bad(format!("查询条件有误：{}", rejection.body_text())))?;
+    let store = services.store.clone();
+    let found = blocking(move || -> rusqlite::Result<Option<ScreenReply>> {
+        let Some((date, _)) = store.latest_screen()? else {
+            return Ok(None);
+        };
+        let rows = store.screen_rows(date)?;
+        let (total, top) = screen.run(&rows);
+        Ok(Some(ScreenReply {
+            as_of: date,
+            total,
+            rows: top.into_iter().cloned().collect(),
+        }))
+    })
+    .await?;
+    found.map(Json).ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "还没有选股数据，请先运行一次同步".to_owned(),
+        )
+    })
+}
+
+/// Answers at once; the status tells how the sync gets on.
+async fn start_sync(State(services): Shared) -> Result<(StatusCode, Json<SyncStatus>), ApiError> {
+    if !services.sync.start().await.map_err(ApiError::internal)? {
+        return Err(ApiError(StatusCode::CONFLICT, "同步正在进行中".to_owned()));
+    }
+    let Json(status) = sync_status(State(services)).await?;
+    Ok((StatusCode::ACCEPTED, Json(status)))
+}
+
+async fn sync_status(State(services): Shared) -> Reply<SyncStatus> {
+    services
+        .sync
+        .status()
+        .await
+        .map(Json)
+        .map_err(ApiError::internal)
+}
+
+#[derive(Deserialize)]
+struct DraftRequest {
+    symbol: String,
+    request: String,
+    /// The strategy to change; without it a new one is written.
+    current: Option<StrategySpec>,
+}
+
+#[derive(Serialize)]
+struct DraftReply {
+    rules: Vec<String>,
+    #[serde(flatten)]
+    run: AiRun,
+}
+
+/// Answers at once with a run to ask about: a model can take longer than a
+/// phone waits for a response.
+async fn start_draft(
+    State(services): Shared,
+    Json(request): Json<DraftRequest>,
+) -> Result<(StatusCode, Json<DraftReply>), ApiError> {
+    let DraftRequest {
+        symbol,
+        request,
+        current,
+    } = request;
+    check_symbol(&symbol)?;
+    if let Some(spec) = &current {
+        check_spec(spec)?;
+    }
+    let request = request.trim().to_owned();
+    if request.is_empty() || request.chars().count() > MAX_REQUEST {
+        return Err(ApiError::bad(format!(
+            "请用 1 到 {MAX_REQUEST} 个字描述想法"
+        )));
+    }
+    let Some(model) = &services.model else {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "还没有配置 AI 模型".to_owned(),
+        ));
+    };
+    let id = services.store.start_ai_run(
+        &symbol,
+        &request,
+        current.as_ref(),
+        &model.name,
+        unix_now(),
+    )?;
+    let run = services.store.ai_run(id)?.ok_or_else(ApiError::missing)?;
+    let services = services.clone();
+    tokio::spawn(async move {
+        let _turn = services.ai_turn.acquire().await;
+        let model = services.model.as_ref().expect("checked above");
+        let draft = model.draft(&symbol, &request, current.as_ref()).await;
+        let result = draft.result.as_ref().map_err(String::as_str);
+        if let Err(error) = services
+            .store
+            .finish_ai_run(id, &draft.replies, result, unix_now())
+        {
+            eprintln!("AI run {id} not saved: {error}");
+        }
+    });
+    Ok((StatusCode::ACCEPTED, Json(explained(run))))
+}
+
+async fn draft(State(services): Shared, Path(id): Path<i64>) -> Reply<DraftReply> {
+    let run = services.store.ai_run(id)?.ok_or_else(ApiError::missing)?;
+    Ok(Json(explained(run)))
+}
+
+fn explained(run: AiRun) -> DraftReply {
+    DraftReply {
+        rules: run.spec.as_ref().map(strategy::explain).unwrap_or_default(),
+        run,
+    }
+}
+
+fn check_symbol(symbol: &str) -> Result<(), ApiError> {
+    strategy::is_symbol(symbol)
+        .then_some(())
+        .ok_or_else(|| ApiError::bad("代码应为 sh 或 sz 加 6 位数字"))
+}
+
+fn check_symbols(symbols: &[String]) -> Result<(), ApiError> {
+    if symbols.len() > MAX_SYMBOLS {
+        return Err(ApiError::bad(format!("最多 {MAX_SYMBOLS} 个代码")));
+    }
+    symbols.iter().try_for_each(|symbol| check_symbol(symbol))
+}
+
+fn check_spec(spec: &StrategySpec) -> Result<(), ApiError> {
+    let errors: Vec<String> = strategy::validate(spec)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::bad(errors.join("\n")))
+    }
+}
+
+pub(crate) fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after 1970")
+        .as_secs() as i64
+}

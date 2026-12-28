@@ -1,0 +1,3 @@
+# The development PC runs out of memory with a job per core.
+[build]
+jobs = 3

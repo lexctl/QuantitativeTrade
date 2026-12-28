@@ -1,0 +1,9 @@
+# The Native Shell apps. One workspace, so that they share built dependencies
+# and Cargo runs their builds one after another.
+[workspace]
+resolver = "3"
+members = ["admin", "mobile", "ui"]
+
+[profile.dev]
+debug = 0
+incremental = false
