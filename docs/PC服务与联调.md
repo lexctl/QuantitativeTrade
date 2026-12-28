@@ -1,0 +1,114 @@
+# HcApp Windows 服务与联调
+
+## 在 PC 上试跑
+
+在仓库根目录打开 PowerShell。已有服务运行时，直接打开 `apps\target\debug\hc-admin.exe`。首次从源码启动时，使用 Windows Rust MSVC 工具链执行以下命令。
+
+~~~powershell
+cargo build -p hc-server
+cargo run --manifest-path apps/Cargo.toml -p hc-admin
+~~~
+
+1. 在「服务管理」检查端口和状态。状态为「已停止」时点「启动」，等待「运行中」。开发版管理端从仓库根目录查找 `target\debug\hc-server.exe`。发布版将两个 exe 和 `data` 放在同一目录。
+2. 打开「量化研究」，查看快照日期与覆盖数量。已有快照可直接筛选。新库点击「同步并开启自动补数」，首次全量拉取可能需要约一小时。也可直接输入单个代码测试回测，服务会按需取数。
+3. 选择「ETF」和「成交额」，点「筛选前 10 只」。默认排除名称含 ST 或退、当日成交额为零、历史不足 60 个交易日的标的。点击结果行，右侧应显示对应代码。切换条件后重新点筛选，结果标题标明上次查询的条件与日期。
+4. 输入 `sh510300`，选择「双均线」并点「运行回测」。核对报告的代码、模板、数据日期、区间、收益、买入持有收益、最大回撤、夏普比率、期末权益和交易情况。切换 MACD、通道突破或 RSI 均值回归后重新运行即可比较。报告使用实际回测时的标的和模板。
+
+## 数据口径
+
+| 项目 | 当前实现 |
+| --- | --- |
+| 市场 | 沪深 A 股及 ETF，代码用小写 sh 或 sz 加 6 位数字。港股、国内期货属后续扩展。 |
+| 来源 | 新浪标的列表、历史日线和后复权因子，腾讯搜索和行情快照。现有适配器通过公开网页接口读取，服务运行无需购买行情密钥。第三方接口的延迟、可用性及授权以提供方为准。 |
+| 时间 | 回测与筛选使用日线。新浪单次请求最多 1,023 根，实际历史长度随标的和本地积累变化。北京时间 15:30 起允许纳入当日线，交易日由上证指数日线判断。报价接口返回查询时的快照，未提供逐笔序列或固定秒级延时保证。 |
+| 精度 | 原始开高低收以整数存储，1 单位为 0.001 元。接口价格单位为元，成交量为股或份，成交额和市值为元。上游报价的有效位数决定实际精度。 |
+| 复权 | 保存原始日线与因子，按需计算复权序列。复权图以最新价格为基准。回测按真实价格结合滑点成交。 |
+| 百分比 | 筛选 `change`、`return20` 和行情 `change_pct` 的 1.25 表示 1.25%。回测 `total_return` 的 0.0125 表示 1.25%，`max_drawdown` 用正数幅度表示。 |
+| 存储 | 本机 SQLite，WAL 模式。默认库为 `data/hcapp.sqlite`，保存历史、因子、标的、选股快照、自选、策略版本、AI 任务与同步元数据。备份运行中的数据库可用 SQLite 在线备份接口。 |
+
+首次手动同步会持久开启补数。服务启动及此后每 30 分钟检查一次，跳过 15:30 至 16:00 的结算缓冲期。交易日数据已发布时跳过重复自动同步。同步期间可查询上一份已发布快照，完成后重新筛选。中断后可重新发起同步，已有历史可复用。研究页在同步期间约每两秒读取进度，其他时间可点击「刷新状态」。
+
+## 服务配置
+
+默认基址为 `http://127.0.0.1:8787/api/v1`。所有接口（含健康检查）需携带 `Authorization: Bearer <令牌>`。带 JSON 请求体时使用 `Content-Type: application/json` 和 UTF-8 编码。服务仅监听回环地址。
+
+- `HC_DATA` 指定数据目录。默认首次启动生成 `data/config.json` 和 `data/token.txt`。管理端拉起服务时将输出收集到 `data/logs/server.log`。
+- `config.json` 提供 `port`、`ai.base_url`、`ai.model`、`ai.key`。服务端优先使用非空环境变量 `HC_BIND`、`HC_TOKEN`、`HC_AI_BASE_URL`、`HC_AI_MODEL`、`HC_AI_KEY`。用管理端联调时，保持监听地址为 127.0.0.1、端口与配置文件一致。保存配置后重启服务生效。
+- AI 可按需接入本地 OpenAI 兼容模型。以 Ollama 为例，填入 `http://127.0.0.1:11434/v1` 和本机已安装的模型名，测试连接后保存并重启。模板回测可独立使用。PC 窗口提供模型配置和连接测试，生成草稿用下方接口。
+
+## PowerShell 联调
+
+从仓库根目录执行。示例使用配置文件端口，查询现有快照后独立回测沪深 300 ETF。预期有快照时返回最多 10 行，并能在报告中看到区间、交易数和收益。脚本仅在内存中构建授权头。
+
+~~~powershell
+$hcDir = if ($env:HC_DATA) { $env:HC_DATA } else { 'data' }
+$hcConfig = Get-Content -Raw -Encoding utf8 (Join-Path $hcDir 'config.json') | ConvertFrom-Json
+$hcPort = if ($hcConfig.port) { $hcConfig.port } else { 8787 }
+$hcBase = "http://127.0.0.1:$hcPort/api/v1"
+$hcToken = if ($env:HC_TOKEN) { $env:HC_TOKEN } else { (Get-Content -Raw (Join-Path $hcDir 'token.txt')).Trim() }
+$hcAuth = @{ Authorization = "Bearer $hcToken" }
+Invoke-RestMethod "$hcBase/health" -Headers $hcAuth | Format-List
+Invoke-RestMethod "$hcBase/screener/status" -Headers $hcAuth | Select-Object running, as_of, rows, symbols, failed | Format-List
+$hcResults = Invoke-RestMethod "$hcBase/screener/query" -Headers $hcAuth -Method Post -ContentType application/json -Body '{"kind":"etf","sort":"amount","limit":10}'
+$hcResults.rows | Select-Object symbol, name, price, change, amount | Format-Table
+$hcTemplates = Invoke-RestMethod "$hcBase/templates?symbol=sh510300" -Headers $hcAuth
+$hcRequest = @{spec = $hcTemplates[0].spec; initial_cash = 100000} | ConvertTo-Json -Depth 50 -Compress
+$hcReport = Invoke-RestMethod "$hcBase/backtests" -Headers $hcAuth -Method Post -ContentType application/json -Body ([Text.Encoding]::UTF8.GetBytes($hcRequest))
+$hcReport | Select-Object as_of, stale, rules | Format-List
+$hcReport.metrics | Format-List
+~~~
+
+## API v1
+
+以下路径均相对于基址。日期采用 `YYYY-MM-DD`，时间戳为 Unix 秒。
+
+| 方法与路径 | 参数与返回 |
+| --- | --- |
+| GET /health | 返回 `service`、`version`、`model`，模型可为空。 |
+| GET /instruments?q=510300 | 代码或名称 1 至 20 字，返回含 symbol、name 的数组。 |
+| GET /quotes?symbols=sh510300,sz000001 | 最多 200 个代码。返回含 date、price、prev_close、change_pct、open、high、low、volume、amount、turnover、pe、pb、market_cap 的报价数组，部分指标可为空。 |
+| GET /charts/sh510300?adjusted=true | 默认不复权。返回 stale 和按日期升序对齐的 dates、open、high、low、close、volume 数组。 |
+| GET /watchlist | 返回自选代码数组。 |
+| PUT /watchlist | 用 JSON 数组整体替换自选，如 `["sh510300"]`，最多 200 个代码，返回保存结果。 |
+| POST /screener/sync | 空请求体。202 返回同步状态，409 表示已有同步。首次调用会开启自动补数。 |
+| GET /screener/status | running、phase、done、total、failed、last_error、errors、as_of、rows、symbols、last_success。阶段按 universe、quotes、history 推进。as_of 是快照日，rows 是该日记录数，symbols 是标的总数。 |
+| POST /screener/query | 返回 as_of、total、rows。total 为截断前数量。支持下文的范围、排序和过滤选项。 |
+| GET /templates?symbol=sh510300 | 返回模板数组，每项包括可读规则 rules 和完整策略 spec。 |
+| GET /strategies | 返回已保存策略列表。 |
+| POST /strategies | 提交 `{spec}` 新建，提交 `{id,spec}` 增加版本。返回 id、version、created_at、spec。 |
+| POST /backtests | 提交完整 spec，可选 start、initial_cash。返回 as_of、stale、rules、metrics、trades、skipped、equity。 |
+| POST /ai/drafts | 提交 symbol、request（1 至 2,000 字）和可选 current（完整策略）。202 返回任务，记录 id。 |
+| GET /ai/drafts/{id} | 查看 status（running、done、failed）、model、spec、rules、error。完成后可将 spec 传给回测接口。 |
+
+### 筛选参数
+
+~~~json
+{
+  "kind": "stock",
+  "ranges": [{"metric": "change", "min": -2, "max": 3}, {"metric": "amount", "min": 100000000}],
+  "sort": "return20",
+  "ascending": false,
+  "limit": 10,
+  "include_risky": false,
+  "include_halted": false,
+  "min_days": 60
+}
+~~~
+
+范围可选 all、stock、etf。条件同时满足，边界包含在内，缺少指标的记录无法通过该条件。默认全部市场、无范围条件、按成交额降序、最多 100 行。排序和条件支持 `change`、`amount`、`turnover`、`pe`、`pb`、`market_cap`、`ma20_gap`、`ma60_gap`、`return20`、`return60`、`rsi14`、`volatility20`、`drawdown`。
+
+### 回测与排错
+
+- 默认初始资金 100,000 元，佣金万分之 2.5、最低 5 元，滑点 0.1%。股票卖出按日期计印花税，ETF 免印花税。按收盘信号在下个交易日开盘模拟，未成交原因见 skipped。当前结果仅用于研究。
+- 行情更新失败且有缓存时，图表和回测会返回 `stale=true`。结合最后一根日线的日期判断覆盖范围。缺少缓存且上游失败时可能返回 502。
+- 401 时核对令牌，404 时核对快照或对象 ID，422 时检查代码、JSON 字段及策略，503 时检查 AI 配置。业务错误通常返回 `{"error":"说明"}`，客户端应兼容空响应或文本错误。
+
+## 回归检查
+
+~~~powershell
+cargo test --workspace
+cargo test --manifest-path apps/Cargo.toml -p hc-admin
+cargo test -p hc-server --test sync the_real_market_is_listed -- --ignored
+~~~
+
+前两条覆盖量化核心、服务和 PC 窗口。最后一条访问真实行情源，验证市场列表与指数交易日。PC 联调阶段以本机服务为准，移动端开发留到服务契约稳定后。

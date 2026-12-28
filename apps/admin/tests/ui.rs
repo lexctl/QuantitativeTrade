@@ -14,7 +14,7 @@ use hc_admin::{
 };
 use nsh_core::{
     clipboard::{ClipboardBackend, MemoryClipboard},
-    element::EngineContext,
+    element::{EngineContext, HttpBody},
     prelude::*,
 };
 use nsh_engine::{EngineConfig, Root};
@@ -135,6 +135,14 @@ impl Fixture {
     /// Starts the window over a temporary directory. `setup` prepares the
     /// files and the fake machine before the first frame.
     fn start(name: &str, setup: impl FnOnce(&Path, &FakeSystem, &HealthStub, &AiStub)) -> Fixture {
+        Self::with_routes(name, setup, Vec::new())
+    }
+
+    fn with_routes(
+        name: &str,
+        setup: impl FnOnce(&Path, &FakeSystem, &HealthStub, &AiStub),
+        mut routes: Vec<(String, StubRoute)>,
+    ) -> Fixture {
         let dir = std::env::temp_dir().join(format!("hc-admin-ui-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -147,13 +155,14 @@ impl Fixture {
         let health = HealthStub::new();
         let ai = AiStub::new();
         setup(&dir, &fake, &health, &ai);
-        let network = Arc::new(StubNetwork::new([
+        routes.extend([
             (
                 format!("GET http://127.0.0.1:{PORT}/api/v1/health"),
                 health.route(fake.clone()),
             ),
             (format!("POST {AI_URL}/chat/completions"), ai.route()),
-        ]));
+        ]);
+        let network = Arc::new(StubNetwork::new(routes));
         let clipboard = Arc::new(MemoryClipboard::new(None));
         let system: Arc<dyn System> = fake.clone();
         let mut config = EngineConfig::new(Root::of::<hc_admin::App>());
@@ -235,6 +244,139 @@ fn set_text(app: &mut Headless, id: &str, text: &str) {
     if !text.is_empty() {
         app.type_text(&selector, text).unwrap();
     }
+}
+
+fn research_fixture(name: &str, replies: Vec<(&str, u16, Value)>) -> Fixture {
+    let routes = replies
+        .into_iter()
+        .map(|(route, status, body)| {
+            let (method, path) = route.split_once(' ').unwrap();
+            let mut response = StubResponse::default();
+            response.status = status;
+            response.body = body.to_string().into_bytes();
+            (
+                format!("{method} http://127.0.0.1:{PORT}/api/v1/{path}"),
+                StubRoute::Response(response),
+            )
+        })
+        .collect();
+    let mut fx = Fixture::with_routes(
+        name,
+        |dir, fake, health, _| {
+            write_config(dir, PORT, AI_URL, AI_MODEL, "");
+            write_token(dir, TOKEN);
+            health.ok("0.1.0", None);
+            fake.set_pid(Some(4242));
+        },
+        routes,
+    );
+    fx.wait_for("运行中");
+    fx.app.press("量化研究").unwrap();
+    fx
+}
+
+#[test]
+fn research_screens_then_backtests_the_selected_symbol() {
+    let spec = quant_core::template::macd("sz159915");
+    let mut fx = research_fixture(
+        "research",
+        vec![
+            (
+                "GET screener/status",
+                200,
+                json!({"as_of":"2026-01-09", "rows":21, "symbols":22, "running":false, "done":0, "total":0, "failed":0}),
+            ),
+            (
+                "POST screener/query",
+                200,
+                json!({"as_of":"2026-01-09", "total":1, "rows":[{
+                    "symbol":"sz159915", "name":"创业板ETF", "price":2.468, "change":1.25, "amount":230000000, "days":900, "return20":4.2
+                }]}),
+            ),
+            ("GET templates?symbol=sz159915", 200, json!([{"spec":spec}])),
+            (
+                "POST backtests",
+                200,
+                json!({"as_of":"2026-01-09", "stale":true, "rules":["日线交叉"], "metrics":{
+                    "start":"2025-01-03", "end":"2026-01-09", "initial_cash":100000, "final_equity":112500,
+                    "total_return":0.125, "benchmark_return":0.05, "annualized_return":0.12, "max_drawdown":0.08,
+                    "sharpe":1.3, "trades":5, "wins":3, "holding":true, "fees":120
+                }}),
+            ),
+        ],
+    );
+    fx.wait_for("2026-01-09   ·   可筛选 21 / 22 只");
+    fx.app.press("ETF").unwrap();
+    fx.app.press("20 日涨幅").unwrap();
+    fx.app.press("筛选前 10 只").unwrap();
+    fx.wait_for("创业板ETF");
+    assert!(fx.shows("+1.25%"));
+    assert!(fx.shows("20日 +4.20%"));
+    fx.app.press("创业板ETF").unwrap();
+    fx.app.press("MACD").unwrap();
+    fx.app.press("运行回测").unwrap();
+    fx.wait_for("+12.50%");
+    assert!(fx.shows_part("更新失败，使用缓存"));
+    assert!(fx.shows("8.00%"));
+    let requests = fx.network.requests();
+    for request in &requests {
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|(key, value)| key.eq_ignore_ascii_case("authorization")
+                    && value == &format!("Bearer {TOKEN}"))
+        );
+        assert!(!request.url.ends_with("/sync"));
+    }
+    let posted = |path: &str| -> Value {
+        let request = requests
+            .iter()
+            .find(|request| request.url.ends_with(path))
+            .unwrap();
+        let HttpBody::Bytes(bytes) = &request.body else {
+            panic!("missing JSON")
+        };
+        serde_json::from_slice(bytes).unwrap()
+    };
+    assert_eq!(posted("/query")["sort"], "return20");
+    assert_eq!(posted("/query")["kind"], "etf");
+    assert_eq!(posted("/backtests")["spec"], json!(spec));
+    fx.app.press("服务管理").unwrap();
+    fx.wait_for("运行中");
+}
+
+#[test]
+fn research_handles_empty_history_sync_and_invalid_symbols() {
+    let mut fx = research_fixture(
+        "empty-history",
+        vec![
+            (
+                "GET screener/status",
+                200,
+                json!({"rows":0, "symbols":0, "running":false, "done":0, "total":0, "failed":0}),
+            ),
+            (
+                "POST screener/query",
+                404,
+                json!({"error":"还没有选股数据，请先运行一次同步"}),
+            ),
+            (
+                "POST screener/sync",
+                202,
+                json!({"rows":0, "symbols":22, "running":true, "phase":"history", "done":5, "total":22, "failed":1}),
+            ),
+        ],
+    );
+    fx.wait_for("暂无日线快照，请先同步");
+    fx.app.press("筛选前 10 只").unwrap();
+    fx.wait_for("还没有选股数据，请先运行一次同步");
+    set_text(&mut fx.app, "research-symbol", "123");
+    fx.app.press("运行回测").unwrap();
+    fx.wait_for("请输入 sh 或 sz 加 6 位数字，如 sh510300");
+    fx.app.press("同步并开启自动补数").unwrap();
+    fx.wait_for("补齐日线   5/22   失败 1");
+    assert!(!fx.shows("同步并开启自动补数"));
 }
 
 #[test]

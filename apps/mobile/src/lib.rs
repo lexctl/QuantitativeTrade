@@ -26,6 +26,13 @@ pub fn App() -> impl IntoElement {
     // Here and not in `connect`, which is gone once it has succeeded.
     let status = signal(DISCONNECTED.to_owned());
     let busy = signal(false);
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    if std::env::args_os().any(|arg| arg == "--local") {
+        match local_settings() {
+            Ok((address, token)) => sign_in(connected, status, busy, address, token),
+            Err(message) => status.set(message),
+        }
+    }
     let content = move || {
         view().flex_1().bg(BACKGROUND).text_color(INK).child(
             view().flex_1().p_safe_area().child(
@@ -41,7 +48,60 @@ pub fn App() -> impl IntoElement {
             ),
         )
     };
-    app_window().id("main").title("HcApp").content(content)
+    let window = app_window().id("main").title("HcApp");
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    let window = window.title(move || {
+        if connected.with(Option::is_some) {
+            "HcApp · 已连接".to_owned()
+        } else {
+            "HcApp".to_owned()
+        }
+    });
+    window.content(content)
+}
+
+#[cfg(all(target_os = "windows", debug_assertions))]
+fn local_settings() -> Result<(String, String), String> {
+    use std::{env, fs, path::PathBuf};
+
+    let data = env::var_os("HC_DATA")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+    let config = fs::read(data.join("config.json")).map_err(|_| "请先启动本机服务")?;
+    let config: serde_json::Value =
+        serde_json::from_slice(&config).map_err(|_| "本机配置格式错误")?;
+    let port = match config.get("port") {
+        Some(port) => port
+            .as_u64()
+            .and_then(|value| u16::try_from(value).ok())
+            .ok_or("本机端口错误")?,
+        None => 8787,
+    };
+    let token = env::var("HC_TOKEN")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| fs::read_to_string(data.join("token.txt")).ok())
+        .ok_or("无法读取本机令牌")?;
+    Ok((format!("http://127.0.0.1:{port}"), token))
+}
+
+fn sign_in(
+    connected: Signal<Option<(Server, Health)>>,
+    status: Signal<String>,
+    busy: Signal<bool>,
+    address: String,
+    token: String,
+) {
+    act(busy, status, "连接中…", async move {
+        let server = Server::new(&address, &token)?;
+        let health = server.health().await?;
+        if let Err(error) = Storage::set_item(ADDRESS_KEY, address) {
+            log::warn!("address not saved: {error}");
+        }
+        connected.set(Some((server, health)));
+        Ok(DISCONNECTED.to_owned())
+    });
 }
 
 fn connect(
@@ -52,19 +112,7 @@ fn connect(
     let address = signal(Storage::get_item(ADDRESS_KEY).unwrap_or_default());
     // Kept in memory only: NSH storage is a plain file.
     let token = signal(String::new());
-    let submit = move || {
-        act(busy, status, "连接中…", async move {
-            let used = address.get();
-            let server = Server::new(&used, &token.get())?;
-            let health = server.health().await?;
-            if let Err(error) = Storage::set_item(ADDRESS_KEY, used) {
-                log::warn!("address not saved: {error}");
-            }
-            connected.set(Some((server, health)));
-            // What shows after signing out.
-            Ok(DISCONNECTED.to_owned())
-        });
-    };
+    let submit = move || sign_in(connected, status, busy, address.get(), token.get());
     view()
         .flex_1()
         .justify_center()

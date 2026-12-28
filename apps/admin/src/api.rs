@@ -1,9 +1,13 @@
-//! The HTTP calls the admin makes: the server's health and the AI model's
-//! connection test.
+//! The admin's HTTP calls to the local service and the AI provider.
 
 use std::{future::Future, pin::pin, task::Poll, time::Duration};
 
 use nsh_core::prelude::*;
+use quant_core::{
+    backtest::Metrics,
+    screener::{Screen, ScreenRow},
+    strategy::StrategySpec,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -53,6 +57,98 @@ pub async fn health(port: u16, token: &str) -> Health {
             model: body.model,
         }),
         _ => Health::Unreachable,
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct Client {
+    pub port: u16,
+    pub token: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SyncStatus {
+    pub running: bool,
+    pub phase: Option<String>,
+    pub done: usize,
+    pub total: usize,
+    pub failed: usize,
+    pub last_error: Option<String>,
+    pub as_of: Option<String>,
+    pub rows: usize,
+    pub symbols: usize,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Matches {
+    pub as_of: String,
+    pub total: usize,
+    pub rows: Vec<ScreenRow>,
+}
+
+#[derive(Deserialize)]
+struct Template {
+    spec: StrategySpec,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Report {
+    pub as_of: String,
+    pub stale: bool,
+    pub metrics: Metrics,
+    pub rules: Vec<String>,
+}
+
+impl Client {
+    async fn request<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<T, String> {
+        let url = format!("http://127.0.0.1:{}/api/v1/{path}", self.port);
+        let request = match body {
+            None => HttpRequest::get(url),
+            Some(body) => {
+                HttpRequest::post(url, body.to_string()).header("Content-Type", "application/json")
+            }
+        }
+        .header("Authorization", format!("Bearer {}", self.token));
+        let response = within(fetch(request), Duration::from_secs(60))
+            .await
+            .ok_or("服务请求超时，请检查服务状态")?
+            .map_err(|error| format!("连接失败：{}", short(&error)))?;
+        if !response.ok() {
+            let detail = serde_json::from_slice::<Value>(&response.body)
+                .ok()
+                .and_then(|body| error_text(&body))
+                .unwrap_or_else(|| format!("请求失败（HTTP {}）", response.status()));
+            return Err(detail);
+        }
+        serde_json::from_slice(&response.body).map_err(|_| format!("服务返回格式异常，接口 {path}"))
+    }
+
+    pub async fn sync(&self, start: bool) -> Result<SyncStatus, String> {
+        if start {
+            self.request("screener/sync", Some(json!({}))).await
+        } else {
+            self.request("screener/status", None).await
+        }
+    }
+
+    pub async fn screen(&self, screen: &Screen) -> Result<Matches, String> {
+        self.request("screener/query", Some(json!(screen))).await
+    }
+
+    pub async fn backtest(&self, symbol: &str, name: &str) -> Result<Report, String> {
+        let templates: Vec<Template> = self
+            .request(&format!("templates?symbol={symbol}"), None)
+            .await?;
+        let chosen = templates
+            .into_iter()
+            .find(|item| item.spec.name == name && item.spec.symbol == symbol)
+            .ok_or("服务未提供该标的的策略模板")?;
+        self.request("backtests", Some(json!({"spec": chosen.spec})))
+            .await
     }
 }
 

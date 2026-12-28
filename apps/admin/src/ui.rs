@@ -21,6 +21,8 @@ use crate::{
     system::{Host, System},
 };
 
+mod research;
+
 /// How often the running server is checked, and how often while a start is
 /// settling.
 const POLL: Duration = Duration::from_secs(2);
@@ -127,6 +129,7 @@ impl Note {
 /// they outlive any task or timer that writes them.
 #[derive(Clone)]
 struct State {
+    research: research::Research,
     system: Arc<dyn System>,
     status: Signal<Status>,
     pid: Signal<Option<u32>>,
@@ -163,6 +166,7 @@ struct State {
 impl State {
     fn new(system: Arc<dyn System>) -> Self {
         Self {
+            research: research::Research::new(),
             system,
             status: signal(Status::Checking),
             pid: signal(None),
@@ -206,19 +210,29 @@ pub fn App() -> impl IntoElement {
     let ticker = st.clone();
     set_interval(TICK, move || tick(ticker.clone()));
     let content = move || {
-        let body = view()
-            .flex_row()
-            .items_start()
-            .gap(px(16.0))
-            .child(
+        let research = st.research;
+        let body = when(
+            move || research.active.get(),
+            move || research::page(research),
+        )
+        .otherwise({
+            let st = st.clone();
+            move || {
                 view()
-                    .flex_1()
+                    .flex_row()
+                    .items_start()
                     .gap(px(16.0))
-                    .child(status_card(&st))
-                    .child(token_card(&st))
-                    .child(log_card(&st)),
-            )
-            .child(view().w(px(420.0)).child(config_card(&st)));
+                    .child(
+                        view()
+                            .flex_1()
+                            .gap(px(16.0))
+                            .child(status_card(&st))
+                            .child(token_card(&st))
+                            .child(log_card(&st)),
+                    )
+                    .child(view().w(px(420.0)).child(config_card(&st)))
+            }
+        });
         view()
             .flex_1()
             .flex_col()
@@ -229,7 +243,15 @@ pub fn App() -> impl IntoElement {
                     .px(px(28.0))
                     .pt(px(20.0))
                     .pb(px(16.0))
-                    .child(title("HcApp 服务管理")),
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(title("HcApp"))
+                    .child(view().w(px(280.0)).child(hc_ui::segmented(
+                        &["服务管理", "量化研究"],
+                        move || usize::from(research.active.get()),
+                        move |index| research.select(index == 1),
+                    ))),
             )
             .child(
                 scroll()
@@ -413,6 +435,14 @@ async fn refresh(st: &State) {
         st.needs_restart.set(true);
     }
     st.pid.set(pid);
+    let client = match health {
+        Health::Ok(_) => token.map(|token| api::Client {
+            port: st.live_port.get(),
+            token,
+        }),
+        _ => None,
+    };
+    st.research.refresh(client);
     st.status.set(status);
     sync_buttons(st);
 }
