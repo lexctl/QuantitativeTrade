@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS strategy_versions (
     spec TEXT NOT NULL, created_at INTEGER NOT NULL,
     PRIMARY KEY (strategy_id, version)
 );
+CREATE TABLE IF NOT EXISTS deleted_strategies (strategy_id INTEGER PRIMARY KEY);
+CREATE VIEW IF NOT EXISTS active_strategy_versions AS
+    SELECT * FROM strategy_versions WHERE strategy_id NOT IN (SELECT strategy_id FROM deleted_strategies);
 CREATE TABLE IF NOT EXISTS monitors (
     id INTEGER PRIMARY KEY AUTOINCREMENT, strategy_id INTEGER UNIQUE NOT NULL,
     version INTEGER NOT NULL, minutes INTEGER NOT NULL, cursor TEXT NOT NULL,
@@ -434,7 +437,7 @@ impl Store {
         let (id, version) = match id {
             Some(id) => {
                 let last: Option<i64> = tx.query_row(
-                    "SELECT MAX(version) FROM strategy_versions WHERE strategy_id = ?1",
+                    "SELECT MAX(version) FROM active_strategy_versions WHERE strategy_id = ?1",
                     [id],
                     |row| row.get(0),
                 )?;
@@ -466,11 +469,23 @@ impl Store {
         }))
     }
 
+    pub fn delete_strategy(&self, id: i64) -> Result<bool> {
+        let mut db = self.lock();
+        let tx = db.transaction()?;
+        let deleted = tx.execute(
+            "INSERT INTO deleted_strategies SELECT DISTINCT strategy_id FROM active_strategy_versions WHERE strategy_id = ?1",
+            [id],
+        )?;
+        tx.execute("DELETE FROM monitors WHERE strategy_id = ?1", [id])?;
+        tx.commit()?;
+        Ok(deleted > 0)
+    }
+
     /// The latest version of each strategy, newest first.
     pub fn strategies(&self) -> Result<Vec<SavedStrategy>> {
         self.lock()
             .prepare(
-                "SELECT strategy_id, MAX(version), spec, created_at FROM strategy_versions
+                "SELECT strategy_id, MAX(version), spec, created_at FROM active_strategy_versions
                  GROUP BY strategy_id ORDER BY created_at DESC, strategy_id DESC",
             )?
             .query_map([], |row| {

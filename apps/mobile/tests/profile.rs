@@ -20,7 +20,7 @@ fn shows_the_connection_the_model_and_where_the_data_comes_from() {
         .unwrap();
     fixture
         .app
-        .wait_for("访问令牌只保留到 App 关闭，不会保存到本机。")
+        .wait_for("令牌已安全保存在本设备，下次启动自动连接。")
         .unwrap();
 
     // Re-checking asks the server again and says how it went.

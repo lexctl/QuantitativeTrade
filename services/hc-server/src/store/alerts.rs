@@ -48,7 +48,7 @@ impl Store {
         let mut db = self.lock();
         let tx = db.transaction()?;
         let latest: Option<i64> = tx.query_row(
-            "SELECT MAX(version) FROM strategy_versions WHERE strategy_id = ?1",
+            "SELECT MAX(version) FROM active_strategy_versions WHERE strategy_id = ?1",
             [strategy_id],
             |row| row.get(0),
         )?;

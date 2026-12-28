@@ -161,7 +161,7 @@ fn a_fresh_data_directory_is_prepared_and_served() {
         serde_json::from_str(&fs::read_to_string(dir.path().join("config.json")).unwrap()).unwrap();
     assert_eq!(
         config,
-        json!({ "port": 8787, "ai": { "base_url": "", "model": "", "key": "" } })
+        json!({ "port": 8787, "ai": { "protocol":"responses", "base_url": "", "model": "", "key": "" } })
     );
 
     // The pid file names the process that was started.
@@ -216,6 +216,7 @@ fn an_existing_config_is_left_alone_and_overrides_are_not_saved() {
     assert_eq!(status, 200, "{body}");
     let health: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(health["model"], "saved-model");
+    assert_eq!(health["protocol"], "responses");
     assert!(!body.contains("saved-key-0123"), "{body}");
     assert_eq!(
         fs::read_to_string(dir.path().join("config.json")).unwrap(),

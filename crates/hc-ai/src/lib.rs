@@ -4,9 +4,11 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
-    #[default]
     ChatCompletions,
+    #[default]
     Responses,
+    #[serde(alias = "anthropic_messages")]
+    Anthropic,
 }
 
 #[derive(Serialize)]
@@ -20,10 +22,24 @@ impl Protocol {
         *self == Self::ChatCompletions
     }
 
+    pub fn headers(self, key: &str) -> Vec<(&'static str, String)> {
+        let mut headers = Vec::new();
+        if self == Self::Anthropic {
+            headers.push(("anthropic-version", "2023-06-01".to_owned()));
+            if !key.is_empty() {
+                headers.push(("x-api-key", key.to_owned()));
+            }
+        } else if !key.is_empty() {
+            headers.push(("Authorization", format!("Bearer {key}")));
+        }
+        headers
+    }
+
     pub fn endpoint(self, base_url: &str) -> String {
         let path = match self {
             Self::ChatCompletions => "chat/completions",
             Self::Responses => "responses",
+            Self::Anthropic => "messages",
         };
         format!("{}/{path}", base_url.trim_end_matches('/'))
     }
@@ -38,6 +54,10 @@ impl Protocol {
             Self::Responses => json!({
                 "model":model, "instructions":instructions, "input":messages,
                 "store":false, "stream":true,
+            }),
+            Self::Anthropic => json!({
+                "model":model, "system":instructions, "messages":messages,
+                "max_tokens":4096, "stream":false,
             }),
         }
     }
@@ -57,6 +77,23 @@ impl Protocol {
                 .unwrap_or_default()
                 .to_owned(),
             Self::Responses => response_text(&value)?,
+            Self::Anthropic => {
+                if let Some(message) = value["error"]["message"].as_str() {
+                    return Err(message.chars().take(160).collect());
+                }
+                if let Some(reason) = value["stop_reason"].as_str()
+                    && !matches!(reason, "end_turn" | "stop_sequence")
+                {
+                    return Err(format!("AI 响应未完成（{reason}）"));
+                }
+                value["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part["type"] == "text")
+                    .filter_map(|part| part["text"].as_str())
+                    .collect()
+            }
         };
         require_text(text)
     }

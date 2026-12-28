@@ -337,7 +337,7 @@ fn saved_card(session: Session, state: State) -> impl IntoElement {
                         .saved
                         .with(|saved| saved.as_ref().is_some_and(|list| !list.is_empty()))
                 },
-                move || saved_rows(state),
+                move || saved_rows(session, state),
             ))
             .child(when(
                 move || {
@@ -386,7 +386,8 @@ fn empty_saved() -> impl IntoElement {
         .child(muted("让 AI 写一个，或者从模板开始"))
 }
 
-fn saved_rows(state: State) -> impl IntoElement {
+fn saved_rows(session: Session, state: State) -> impl IntoElement {
+    let confirming = signal(None::<i64>);
     each(
         move || state.saved.with(|saved| saved.clone().unwrap_or_default()),
         |item: &Saved| item.id,
@@ -395,15 +396,14 @@ fn saved_rows(state: State) -> impl IntoElement {
             let detail = format!("{} · 第 {} 版", saved.spec.symbol, saved.version);
             let chosen = saved.spec.name.clone();
             let id = format!("saved-{}", saved.id);
-            button()
+            let strategy_id = saved.id;
+            let open = button()
                 .test_id(&id)
+                .flex_1()
                 .flex_row()
                 .items_center()
                 .gap_3()
                 .py(px(12.0))
-                .when(index.get() > 0, |row| {
-                    row.border_t(px(1.0)).border_color(LINE)
-                })
                 .on_press(move || open_saved(state, item.get()))
                 .child(
                     view()
@@ -423,7 +423,63 @@ fn saved_rows(state: State) -> impl IntoElement {
                                 .tabular_nums(),
                         ),
                 )
-                .child(icon::icon(icon::FORWARD, 16.0, paint(MUTED)))
+                .child(icon::icon(icon::FORWARD, 16.0, paint(MUTED)));
+            let remove = button()
+                .test_id(&format!("delete-{strategy_id}"))
+                .p_2()
+                .child(text("删除").text_color(hc_ui::RISE))
+                .on_press(move || confirming.set(Some(strategy_id)));
+            view()
+                .when(index.get() > 0, |row| {
+                    row.border_t(px(1.0)).border_color(LINE)
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(open)
+                        .child(remove),
+                )
+                .child(when(
+                    move || confirming.get() == Some(strategy_id),
+                    move || {
+                        view()
+                            .gap_2()
+                            .pb(px(12.0))
+                            .child(muted("删除此策略并停止提醒？历史信号和复盘会保留。"))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(secondary("取消", state.busy_list, move || {
+                                        confirming.set(None)
+                                    }))
+                                    .child(primary("确认删除", state.busy_list, move || {
+                                        session.act(
+                                            state.busy_list,
+                                            state.list_msg,
+                                            "删除中…",
+                                            async move {
+                                                session
+                                                    .server
+                                                    .get()
+                                                    .delete_strategy(strategy_id)
+                                                    .await?;
+                                                state.saved.update(|saved| {
+                                                    if let Some(list) = saved {
+                                                        list.retain(|entry| {
+                                                            entry.id != strategy_id
+                                                        });
+                                                    }
+                                                });
+                                                Ok(String::new())
+                                            },
+                                        );
+                                    })),
+                            )
+                    },
+                ))
         },
     )
 }

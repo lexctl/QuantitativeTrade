@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{Method, Request, StatusCode},
+    http::{HeaderMap, Method, Request, StatusCode},
     routing::{get, post},
 };
 use chrono::{Days, NaiveDate};
@@ -80,9 +80,7 @@ async fn responses_stream_drafts_a_valid_strategy() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1/", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let model = Model::new(&base, "gpt-6.2-sol", None)
-        .unwrap()
-        .with_protocol(hc_ai::Protocol::Responses);
+    let model = Model::new(&base, "gpt-6.2-sol", None).unwrap();
     let draft = model.draft("sh510300", "双均线", None).await;
     assert_eq!(draft.result.unwrap().symbol, "sh510300");
     let prompts = upstream.prompts.lock().unwrap();
@@ -90,6 +88,33 @@ async fn responses_stream_drafts_a_valid_strategy() {
     assert_eq!(prompts[0]["input"][0]["role"], "user");
     assert!(prompts[0]["instructions"].is_string());
     assert_eq!(prompts[0]["store"], false);
+}
+
+#[tokio::test]
+async fn anthropic_messages_drafts_a_valid_strategy() {
+    async fn messages(headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
+        assert_eq!(headers["x-api-key"], "test-key");
+        assert_eq!(headers["anthropic-version"], "2023-06-01");
+        assert!(!headers.contains_key("authorization"));
+        assert_eq!(body["model"], "test-claude");
+        assert!(body["system"].is_string());
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert!(body["max_tokens"].as_u64().unwrap() > 0);
+        assert_eq!(body["stream"], false);
+        Json(json!({"stop_reason":"end_turn", "content":[
+            {"type":"thinking", "thinking":"ignored"},
+            {"type":"text", "text":dual_ma().to_string()}
+        ]}))
+    }
+    let router = Router::new().route("/v1/messages", post(messages));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1/", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let model = Model::new(&base, "test-claude", Some("test-key".to_owned()))
+        .unwrap()
+        .with_protocol(hc_ai::Protocol::Anthropic);
+    let draft = model.draft("sh510300", "双均线", None).await;
+    assert_eq!(draft.result.unwrap().symbol, "sh510300");
 }
 
 /// A line per symbol asked for, with the fields the server reads.
@@ -140,8 +165,11 @@ impl Fixture {
             list: url.clone(),
         })
         .unwrap();
-        let model = (!replies.is_empty())
-            .then(|| Model::new(&format!("{url}/v1/"), "test-model", None).unwrap());
+        let model = (!replies.is_empty()).then(|| {
+            Model::new(&format!("{url}/v1/"), "test-model", None)
+                .unwrap()
+                .with_protocol(hc_ai::Protocol::ChatCompletions)
+        });
         let store = Store::in_memory().unwrap();
         let services = Services::new(store.clone(), market, model);
         Self {
@@ -268,6 +296,33 @@ async fn ai_reviews_use_the_published_snapshot_and_retain_their_inputs() {
             .len(),
         2
     );
+}
+
+#[tokio::test]
+async fn deleting_a_strategy_retires_its_id_and_monitor() {
+    let fixture = Fixture::new(&[]).await;
+    let create = json!({"spec":dual_ma()});
+    let setting = json!({"strategy_id":1,"version":1,"minutes":5});
+    fixture.post("/api/v1/strategies", create.clone()).await;
+    let (_, inbox) = fixture.post("/api/v1/alerts", setting.clone()).await;
+    assert_eq!(inbox["monitors"][0]["strategy_id"], 1);
+    let delete = || fixture.send(TOKEN, Method::DELETE, "/api/v1/strategies/1", Value::Null);
+    assert_eq!(delete().await, (StatusCode::OK, json!(1)));
+    assert_eq!(delete().await.0, StatusCode::NOT_FOUND);
+    assert_eq!(fixture.get("/api/v1/strategies").await.1, json!([]));
+    assert_eq!(fixture.get("/api/v1/alerts").await.1["monitors"], json!([]));
+    assert_ne!(
+        fixture.post("/api/v1/alerts", setting).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture
+            .post("/api/v1/strategies", json!({"id":1,"spec":dual_ma()}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(fixture.post("/api/v1/strategies", create).await.1["id"], 2);
 }
 
 #[tokio::test]

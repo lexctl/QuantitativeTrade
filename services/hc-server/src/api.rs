@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use quant_core::{
@@ -185,6 +185,7 @@ pub fn routes(services: Arc<Services>) -> Router {
         .route("/api/v1/watchlist", get(watchlist).put(set_watchlist))
         .route("/api/v1/templates", get(templates))
         .route("/api/v1/strategies", get(strategies).post(save_strategy))
+        .route("/api/v1/strategies/{id}", delete(delete_strategy))
         .route("/api/v1/backtests", post(run_backtest))
         .route("/api/v1/screener/query", post(screen_query))
         .route("/api/v1/screener/sync", post(start_sync))
@@ -202,6 +203,7 @@ struct Health {
     version: &'static str,
     /// The AI model in use, if one is set up.
     model: Option<String>,
+    protocol: Option<hc_ai::Protocol>,
 }
 
 async fn health(State(services): Shared) -> Json<Health> {
@@ -210,6 +212,7 @@ async fn health(State(services): Shared) -> Json<Health> {
         service: "hc-server",
         version: env!("CARGO_PKG_VERSION"),
         model: services.model.as_ref().map(|model| model.name.clone()),
+        protocol: services.model.as_ref().map(|model| model.protocol),
     })
 }
 
@@ -392,6 +395,13 @@ async fn templates(Query(Symbol { symbol }): Query<Symbol>) -> Reply<Vec<Explain
 
 async fn strategies(State(services): Shared) -> Reply<Vec<SavedStrategy>> {
     Ok(Json(services.store.strategies()?))
+}
+
+async fn delete_strategy(State(services): Shared, Path(id): Path<i64>) -> Reply<i64> {
+    if !services.store.delete_strategy(id)? {
+        return Err(ApiError::missing());
+    }
+    Ok(Json(id))
 }
 
 #[derive(Deserialize)]

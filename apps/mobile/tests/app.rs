@@ -5,7 +5,7 @@ use hc_mobile::server::Server;
 use serde_json::{Value, json};
 
 #[test]
-fn connects_and_keeps_only_the_address() {
+fn keeps_only_the_address_in_plain_storage() {
     let mut fixture = connect(vec![health()]);
     fixture.app.wait_for("id:tab-market").unwrap();
     let requests = fixture.network.requests();
@@ -18,6 +18,78 @@ fn connects_and_keeps_only_the_address() {
         Some(ADDRESS)
     );
     assert!(!entries.values().any(|value| value.contains("secret-token")));
+}
+
+#[test]
+fn restores_login_until_the_server_rejects_it() {
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_secure_storage::{MemoryBackend, SecureStorage};
+    use nsh_testing::{Headless, MemoryStorage, StubNetwork, StubResponse};
+    use std::sync::{Arc, LazyLock};
+
+    static VAULT: LazyLock<Arc<MemoryBackend>> = LazyLock::new(Default::default);
+    #[component]
+    fn RestartApp() -> impl IntoElement {
+        hc_mobile::app_with_store(SecureStorage::with_backend(
+            VAULT.clone(),
+            Default::default(),
+        ))
+    }
+    let storage = MemoryStorage::new([]);
+    let launch = |status| {
+        let mut response = StubResponse::default();
+        response.status = status;
+        response.body = health().2.to_string().into_bytes();
+        let network = Arc::new(StubNetwork::new([(
+            format!("GET {ADDRESS}/api/v1/health"),
+            response,
+        )]));
+        let mut config = EngineConfig::new(Root::of::<RestartApp>());
+        config.network = Some(network.clone());
+        config.storage = Some(storage.clone());
+        (Headless::start(config).unwrap(), network)
+    };
+    let (mut app, _) = launch(200);
+    app.wait_for("未连接").unwrap();
+    app.type_text("id:address", ADDRESS).unwrap();
+    app.type_text("id:token", "first-token").unwrap();
+    app.press("连接").unwrap();
+    app.wait_for("id:tab-market").unwrap();
+    drop(app);
+    let (mut app, network) = launch(503);
+    app.wait_for("服务器返回 HTTP 503").unwrap();
+    app.press("连接").unwrap();
+    app.wait_for("服务器返回 HTTP 503").unwrap();
+    assert_eq!(network.requests().len(), 2);
+    drop(app);
+    let (mut app, network) = launch(200);
+    app.wait_for("id:tab-market").unwrap();
+    assert!(
+        network.requests()[0]
+            .headers
+            .iter()
+            .any(|(_, value)| value == "Bearer first-token")
+    );
+    drop(app);
+    let (mut app, _) = launch(401);
+    app.wait_for("访问令牌已失效，请输入新令牌").unwrap();
+    drop(app);
+    let (mut app, network) = launch(200);
+    app.wait_for("未连接").unwrap();
+    assert!(network.requests().is_empty());
+    app.type_text("id:token", "new-token").unwrap();
+    app.press("连接").unwrap();
+    app.wait_for("id:tab-market").unwrap();
+    drop(app);
+    let (mut app, network) = launch(200);
+    app.wait_for("id:tab-market").unwrap();
+    assert!(
+        network.requests()[0]
+            .headers
+            .iter()
+            .any(|(_, value)| value == "Bearer new-token")
+    );
 }
 
 #[test]

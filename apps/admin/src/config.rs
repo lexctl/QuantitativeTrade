@@ -46,7 +46,7 @@ fn default_port() -> u16 {
 /// printed or logged.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ai {
-    #[serde(default, skip_serializing_if = "hc_ai::Protocol::is_chat")]
+    #[serde(default)]
     pub protocol: hc_ai::Protocol,
     #[serde(default)]
     pub base_url: String,
@@ -334,6 +334,11 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
         assert_eq!(written["note"], "kept");
         assert_eq!(written["ai"]["temperature"], 0.2);
+        assert_eq!(written["ai"]["protocol"], "responses");
+        let mut chat = settings;
+        chat.protocol = hc_ai::Protocol::ChatCompletions;
+        save_form(&dir, &chat).unwrap();
+        assert_eq!(load(&dir).unwrap().unwrap().ai.protocol, chat.protocol);
         assert_eq!(written["ai"]["model"], "qwen2.5:14b");
         assert_eq!(written["ai"]["key"], "sk-abc");
         fs::remove_dir_all(dir).unwrap();

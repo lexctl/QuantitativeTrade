@@ -12,6 +12,7 @@ winresource = "0.1"
 [dependencies]
 nsh-core = "=0.10.1"
 nsh-base = "=0.10.1"
+nsh-secure-storage = "=0.3.2"
 env_logger = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
 log = "0.4"

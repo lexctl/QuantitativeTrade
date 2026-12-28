@@ -431,7 +431,8 @@ async fn refresh(st: &State) {
         let saved_model = Some(saved.ai.model.trim().to_owned()).filter(|model| !model.is_empty());
         // A server started before the config changed is still running with
         // the old settings.
-        if info.model != saved_model {
+        if info.model != saved_model || info.protocol.is_some_and(|live| live != saved.ai.protocol)
+        {
             st.needs_restart.set(true);
         }
     }
@@ -587,7 +588,7 @@ fn save_config(st: State) {
                 st.ai_url.set(saved.ai.base_url.clone());
                 st.ai_model.set(saved.ai.model.clone());
                 st.protocol.set(saved.ai.protocol);
-                if changed && up {
+                if up && (changed || st.needs_restart.get()) {
                     st.needs_restart.set(true);
                     st.config_note.set(Note::warn("已保存，重启服务后生效"));
                 } else {
@@ -627,13 +628,14 @@ fn list_models(st: State) {
         return;
     }
     let key = ai_key(&st);
+    let protocol = st.protocol.get();
     set_busy(&st, true);
     st.ai_note.set(Note::info("正在获取模型…"));
     spawn(async move {
-        let result = api::models(&url, &key).await;
+        let result = api::models(&url, &key, protocol).await;
         set_busy(&st, false);
         st.ai_note.set(Note::default());
-        if url != st.ai_url.get().trim() || key != ai_key(&st) {
+        if protocol != st.protocol.get() || url != st.ai_url.get().trim() || key != ai_key(&st) {
             return;
         }
         match result {
@@ -887,6 +889,22 @@ fn status_card(st: &State) -> impl IntoElement {
             _ => "—".to_owned(),
         }
     };
+    let protocol = {
+        let st = st.clone();
+        move || {
+            match st.status.get() {
+                Status::Running { info: Some(info) } => match info.protocol {
+                    Some(Protocol::ChatCompletions) => "Chat Completions",
+                    Some(Protocol::Responses) => "OpenAI Responses",
+                    Some(Protocol::Anthropic) => "Anthropic Messages",
+                    None if info.model.is_some() => "服务未报告",
+                    None => "—",
+                },
+                _ => "—",
+            }
+            .to_owned()
+        }
+    };
     let (start_st, stop_st, restart_st) = (st.clone(), st.clone(), st.clone());
     let restart_hint = {
         let st = st.clone();
@@ -935,6 +953,7 @@ fn status_card(st: &State) -> impl IntoElement {
             .child(row("版本", version, INK))
             .child(row("进程", pid, INK))
             .child(row("AI 模型", model, INK))
+            .child(row("生效协议", protocol, INK))
             .child(view().pt(px(4.0)).child(note_line(st.notice)).child(when(
                 restart_hint,
                 || {
@@ -947,6 +966,11 @@ fn status_card(st: &State) -> impl IntoElement {
 }
 
 fn config_card(st: &State) -> impl IntoElement {
+    const PROTOCOLS: [Protocol; 3] = [
+        Protocol::ChatCompletions,
+        Protocol::Responses,
+        Protocol::Anthropic,
+    ];
     let protocol = st.protocol;
     let models = st.models;
     let model = st.ai_model;
@@ -999,10 +1023,16 @@ fn config_card(st: &State) -> impl IntoElement {
                 view()
                     .gap(px(6.0))
                     .child(hc_ui::segmented(
-                        &["Chat Completions", "OpenAI Responses"],
-                        move || usize::from(protocol.get() == Protocol::Responses),
+                        &["Chat Completions", "OpenAI Responses", "Anthropic Messages"],
+                        move || {
+                            PROTOCOLS
+                                .iter()
+                                .position(|item| *item == protocol.get())
+                                .unwrap()
+                        },
                         move |index| {
-                            protocol.set([Protocol::ChatCompletions, Protocol::Responses][index]);
+                            protocol.set(PROTOCOLS[index]);
+                            models.set(Vec::new());
                             note.set(Note::default());
                         },
                     ))

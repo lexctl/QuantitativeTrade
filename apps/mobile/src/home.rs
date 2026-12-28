@@ -31,7 +31,7 @@ pub struct Session {
     pub tab: Signal<Tab>,
     /// What strategies are written for.
     pub symbol: Signal<Option<Instrument>>,
-    connected: Signal<Option<(Server, Health)>>,
+    pub login: crate::Login,
     owner: Owner,
 }
 
@@ -55,22 +55,18 @@ impl Session {
     }
 
     pub fn sign_out(self) {
-        self.connected.set(None);
+        self.login.connected.set(None);
     }
 }
 
-pub fn home(
-    server: Server,
-    health: Health,
-    connected: Signal<Option<(Server, Health)>>,
-) -> impl IntoElement {
+pub fn home(server: Server, health: Health, login: crate::Login) -> impl IntoElement {
     let session = Session {
         alerts: alerts::State::new(),
         server: signal(server),
         health: signal(health),
         tab: signal(Tab::Market),
         symbol: signal(None),
-        connected,
+        login,
         owner: Owner::current(),
     };
     if session.health.get_untracked().minute_alerts {

@@ -65,6 +65,37 @@ fn body(request: &nsh_core::element::HttpRequest) -> String {
     }
 }
 
+#[test]
+fn confirms_before_deleting_a_saved_strategy() {
+    let mut fixture = connect(vec![
+        health(),
+        (
+            "GET /strategies",
+            200,
+            json!([{"id":4,"version":1,"spec":template::macd("sh510300"),"created_at":2}]),
+        ),
+        ("DELETE /strategies/4", 200, json!(4)),
+    ]);
+    let app = &mut fixture.app;
+    open_strategy_tab(app);
+    app.wait_for("id:delete-4").unwrap();
+    app.press("id:delete-4").unwrap();
+    app.press("取消").unwrap();
+    app.wait_for("id:saved-4").unwrap();
+    app.press("id:delete-4").unwrap();
+    app.press("确认删除").unwrap();
+    app.wait_for("还没有保存的策略").unwrap();
+    assert_eq!(
+        fixture
+            .network
+            .requests()
+            .iter()
+            .filter(|request| request.method == "DELETE")
+            .count(),
+        1
+    );
+}
+
 /// Tabs to the strategy page and waits for the saved list.
 fn open_strategy_tab(app: &mut nsh_testing::Headless) {
     app.press("id:tab-strategy").unwrap();

@@ -46,7 +46,7 @@ fn handler(f: impl Fn(HttpRequest, StubReply) + Send + Sync + 'static) -> StubRo
 fn connect_routes(routes: Vec<(String, StubRoute)>) -> Fixture {
     let network = Arc::new(StubNetwork::new(routes));
     let storage = MemoryStorage::new([]);
-    let mut config = EngineConfig::new(Root::of::<hc_mobile::App>());
+    let mut config = EngineConfig::new(Root::of::<common::TestApp>());
     config.network = Some(network.clone());
     config.storage = Some(storage.clone());
     let mut app = Headless::start(config).unwrap();

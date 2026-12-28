@@ -4,16 +4,14 @@ use hc_ui::{
     AMBER, INK, LINE, MINT, MUTED, RAISED, RISE, card, heading, muted, paint, row, secondary, title,
 };
 use nsh_base::button;
-use nsh_core::{prelude::*, storage::Storage};
+use nsh_core::prelude::*;
 
 use crate::home::Session;
 
-const ADDRESS_KEY: &str = "server.address";
 const DATA_NOTE: &str = "新浪日线，腾讯报价；收盘后更新。";
-const TOKEN_NOTE: &str = "访问令牌只保留到 App 关闭，不会保存到本机。";
 
 pub fn page(session: Session) -> impl IntoElement {
-    let address = Storage::get_item(ADDRESS_KEY).unwrap_or_default();
+    let address = session.login.address.get_untracked();
     let checking = signal(false);
     let failing = signal(false);
     let outcome = signal(String::new());
@@ -117,7 +115,11 @@ pub fn page(session: Session) -> impl IntoElement {
                 ),
             ))
             .child(
-                text(TOKEN_NOTE)
+                text(if session.login.has_saved_token() {
+                    "令牌已安全保存在本设备，下次启动自动连接。"
+                } else {
+                    "设备安全存储写入失败，令牌仅本次连接有效。"
+                })
                     .text_size(px(13.0))
                     .line_height(px(20.0))
                     .text_color(MUTED),

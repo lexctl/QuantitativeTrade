@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 pub struct Server {
     base: String,
     token: String,
+    pub(crate) expired: Option<Signal<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -177,6 +178,7 @@ impl Server {
         Ok(Self {
             base: format!("{scheme}://{host}/api/v1"),
             token: token.trim().to_owned(),
+            expired: None,
         })
     }
 
@@ -285,6 +287,15 @@ impl Server {
         self.get("/strategies").await
     }
 
+    pub async fn delete_strategy(&self, id: i64) -> Result<(), String> {
+        let request = HttpRequest::new("DELETE", format!("{}/strategies/{id}", self.base));
+        let deleted: i64 = self.send(request).await?;
+        if deleted != id {
+            return Err(UNREADABLE.to_owned());
+        }
+        Ok(())
+    }
+
     pub async fn save(&self, id: Option<i64>, spec: &StrategySpec) -> Result<Saved, String> {
         self.post("/strategies", json!({ "id": id, "spec": spec }))
             .await
@@ -363,9 +374,13 @@ impl Server {
     /// Sends `request` with the token, whatever its answer.
     async fn send_raw(&self, request: HttpRequest) -> Result<HttpResponse, String> {
         let request = request.header("Authorization", format!("Bearer {}", self.token));
-        fetch(request)
+        let response = fetch(request)
             .await
-            .map_err(|error| format!("连不上服务器：{error}"))
+            .map_err(|error| format!("连不上服务器：{error}"))?;
+        if response.status() == 401 && let Some(expired) = self.expired {
+            let _ = expired.try_set(true);
+        }
+        Ok(response)
     }
 }
 

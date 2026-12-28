@@ -21,6 +21,7 @@ const MAX_DETAIL: usize = 80;
 pub struct Info {
     pub version: String,
     pub model: Option<String>,
+    pub protocol: Option<hc_ai::Protocol>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +38,7 @@ struct Body {
     service: String,
     version: String,
     model: Option<String>,
+    protocol: Option<hc_ai::Protocol>,
 }
 
 pub async fn health(port: u16, token: &str) -> Health {
@@ -55,6 +57,7 @@ pub async fn health(port: u16, token: &str) -> Health {
         Ok(body) if body.service == "hc-server" => Health::Ok(Info {
             version: body.version,
             model: body.model,
+            protocol: body.protocol,
         }),
         _ => Health::Unreachable,
     }
@@ -152,7 +155,11 @@ impl Client {
     }
 }
 
-pub async fn models(base_url: &str, key: &str) -> Result<Vec<String>, String> {
+pub async fn models(
+    base_url: &str,
+    key: &str,
+    protocol: hc_ai::Protocol,
+) -> Result<Vec<String>, String> {
     #[derive(Deserialize)]
     struct Model {
         id: String,
@@ -162,7 +169,7 @@ pub async fn models(base_url: &str, key: &str) -> Result<Vec<String>, String> {
         data: Vec<Model>,
     }
     let request = HttpRequest::get(format!("{}/models", base_url.trim_end_matches('/')));
-    let text = ai_request(request, key).await?;
+    let text = ai_request(request, key, protocol).await?;
     let list: List =
         serde_json::from_str(&text).map_err(|_| "无法解析模型列表，请手动填写模型 ID")?;
     let mut ids: Vec<_> = list
@@ -192,7 +199,7 @@ pub async fn test_ai(
         "max_tokens": 1,
         "stream": false,
         }),
-        hc_ai::Protocol::Responses => protocol.request(
+        hc_ai::Protocol::Responses | hc_ai::Protocol::Anthropic => protocol.request(
             model,
             "Reply only OK.",
             &[hc_ai::Message {
@@ -203,7 +210,7 @@ pub async fn test_ai(
     };
     let request = HttpRequest::post(protocol.endpoint(base_url), body.to_string())
         .header("Content-Type", "application/json");
-    let text = ai_request(request, key).await?;
+    let text = ai_request(request, key, protocol).await?;
     if protocol.is_chat() {
         let value: Value =
             serde_json::from_str(&text).map_err(|_| "连接失败：请检查 AI 地址和协议")?;
@@ -221,9 +228,13 @@ pub async fn test_ai(
     Ok(format!("连接成功：{model} 已回复"))
 }
 
-async fn ai_request(mut request: HttpRequest, key: &str) -> Result<String, String> {
-    if !key.is_empty() {
-        request = request.header("Authorization", format!("Bearer {key}"));
+async fn ai_request(
+    mut request: HttpRequest,
+    key: &str,
+    protocol: hc_ai::Protocol,
+) -> Result<String, String> {
+    for (name, value) in protocol.headers(key) {
+        request = request.header(name, value);
     }
     let response = within(fetch(request), AI_WAIT)
         .await

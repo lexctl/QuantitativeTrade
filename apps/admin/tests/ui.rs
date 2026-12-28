@@ -643,7 +643,6 @@ fn selects_a_model_and_tests_responses() {
         routes,
     );
     fx.wait_for("已停止");
-    fx.app.press("OpenAI Responses").unwrap();
     fx.app.press("获取模型").unwrap();
     fx.wait_for("gpt-6.2-sol");
     fx.app.press("gpt-6.2-sol").unwrap();
@@ -657,6 +656,63 @@ fn selects_a_model_and_tests_responses() {
 }
 
 #[test]
+fn saves_and_tests_anthropic_messages() {
+    let reply = |body: Value| {
+        let mut response = StubResponse::default();
+        response.body = body.to_string().into_bytes();
+        response.status = 200;
+        StubRoute::Response(response)
+    };
+    let routes = vec![
+        (
+            format!("GET {AI_URL}/models"),
+            reply(json!({"data":[{"id":"test-claude"}]})),
+        ),
+        (
+            format!("POST {AI_URL}/messages"),
+            reply(json!({"content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn"})),
+        ),
+    ];
+    let mut fx = Fixture::with_routes(
+        "anthropic",
+        |dir, _, _, _| write_config(dir, PORT, AI_URL, AI_MODEL, KEY),
+        routes,
+    );
+    fx.wait_for("已停止");
+    fx.app.press("Anthropic Messages").unwrap();
+    fx.app.press("获取模型").unwrap();
+    fx.wait_for("test-claude");
+    fx.app.press("test-claude").unwrap();
+    fx.app.press("测试 AI 连接").unwrap();
+    fx.wait_for("连接成功：test-claude 已回复");
+    for request in fx
+        .network
+        .requests()
+        .iter()
+        .filter(|request| request.url.starts_with(AI_URL))
+    {
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("x-api-key") && value == KEY)
+        );
+        assert!(request.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("anthropic-version") && value == "2023-06-01"
+        }));
+        assert!(
+            !request
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        );
+    }
+    fx.app.press("保存配置").unwrap();
+    fx.wait_for("已保存");
+    assert_eq!(fx.config_json()["ai"]["protocol"], "anthropic");
+}
+
+#[test]
 fn tests_the_ai_connection() {
     let mut fx = Fixture::start("ai", |dir, _, _, ai| {
         write_config(dir, PORT, AI_URL, AI_MODEL, "sk-ai-secret-1234");
@@ -667,6 +723,7 @@ fn tests_the_ai_connection() {
         );
     });
     fx.wait_for("已停止");
+    fx.app.press("Chat Completions").unwrap();
     fx.app.press("测试 AI 连接").unwrap();
     fx.wait_for("连接成功：qwen2.5:7b 已回复");
     let requests = fx.network.requests();

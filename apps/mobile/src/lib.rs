@@ -1,4 +1,5 @@
 mod home;
+mod login;
 mod market;
 mod profile;
 mod review;
@@ -9,9 +10,10 @@ mod strategy;
 use hc_ui::{BACKGROUND, INK, field, muted, primary, title};
 use nsh_base::input;
 use nsh_core::element::desktop::window as app_window;
-use nsh_core::{prelude::*, storage::Storage};
+use nsh_core::prelude::*;
+use nsh_secure_storage::{SecureStorage, SecureStorageOptions};
 
-use crate::server::{Health, Server};
+use login::Login;
 
 const ADDRESS_KEY: &str = "server.address";
 const DISCONNECTED: &str = "未连接";
@@ -23,17 +25,18 @@ fn native(registry: &mut Registry) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let connected = signal(None::<(Server, Health)>);
-    // Here and not in `connect`, which is gone once it has succeeded.
-    let status = signal(DISCONNECTED.to_owned());
-    let busy = signal(false);
-    #[cfg(all(target_os = "windows", debug_assertions))]
-    if std::env::args_os().any(|arg| arg == "--local") {
-        match local_settings() {
-            Ok((address, token)) => sign_in(connected, status, busy, address, token),
-            Err(message) => status.set(message),
-        }
-    }
+    let mut options = SecureStorageOptions::default();
+    let app_id = "com.hcapp.mobile";
+    options.platform.windows.app_id = Some(app_id.to_owned());
+    options.platform.ios.apple.account_name = app_id.to_owned();
+    options.platform.android.storage_namespace = Some(app_id.to_owned());
+    app_with_store(SecureStorage::new(options))
+}
+
+pub fn app_with_store(store: SecureStorage) -> impl IntoElement {
+    let login = Login::new(store);
+    let connected = login.connected;
+    login.start();
     let content = move || {
         view().flex_1().bg(BACKGROUND).text_color(INK).child(
             view().flex_1().p_safe_area().child(
@@ -42,10 +45,10 @@ pub fn App() -> impl IntoElement {
                     move || {
                         connected
                             .get()
-                            .map(|(server, health)| home::home(server, health, connected))
+                            .map(|(server, health)| home::home(server, health, login))
                     },
                 )
-                .otherwise(move || connect(connected, status, busy)),
+                .otherwise(move || connect(login)),
             ),
         )
     };
@@ -87,33 +90,10 @@ fn local_settings() -> Result<(String, String), String> {
     Ok((format!("http://127.0.0.1:{port}"), token))
 }
 
-fn sign_in(
-    connected: Signal<Option<(Server, Health)>>,
-    status: Signal<String>,
-    busy: Signal<bool>,
-    address: String,
-    token: String,
-) {
-    act(busy, status, "连接中…", async move {
-        let server = Server::new(&address, &token)?;
-        let health = server.health().await?;
-        if let Err(error) = Storage::set_item(ADDRESS_KEY, address) {
-            log::warn!("address not saved: {error}");
-        }
-        connected.set(Some((server, health)));
-        Ok(DISCONNECTED.to_owned())
-    });
-}
-
-fn connect(
-    connected: Signal<Option<(Server, Health)>>,
-    status: Signal<String>,
-    busy: Signal<bool>,
-) -> impl IntoElement {
-    let address = signal(Storage::get_item(ADDRESS_KEY).unwrap_or_default());
-    // Kept in memory only: NSH storage is a plain file.
+fn connect(login: Login) -> impl IntoElement {
+    let address = login.address;
     let token = signal(String::new());
-    let submit = move || sign_in(connected, status, busy, address.get(), token.get());
+    let submit = move || login.submit(address.get(), token.get());
     view()
         .flex_1()
         .justify_center()
@@ -138,8 +118,12 @@ fn connect(
                 .value(move || token.get())
                 .on_change(move |text: &str| token.set(text.to_owned())),
         ))
-        .child(primary("连接", busy, submit))
-        .child(muted(move || SharedString::from(status.get())))
+        .child(when(
+            move || login.has_saved_token(),
+            || muted("已保存此地址的令牌，留空即可重连。"),
+        ))
+        .child(primary("连接", login.busy, submit))
+        .child(muted(move || SharedString::from(login.status.get())))
 }
 
 /// Runs one piece of work at a time and shows how it went. The signals must

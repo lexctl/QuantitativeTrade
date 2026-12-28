@@ -40,7 +40,7 @@ fn default_port() -> u16 {
 /// is optional (a local Ollama needs none).
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ai {
-    #[serde(default, skip_serializing_if = "hc_ai::Protocol::is_chat")]
+    #[serde(default)]
     pub protocol: hc_ai::Protocol,
     #[serde(default)]
     pub base_url: String,
@@ -300,7 +300,7 @@ mod tests {
         let text = fs::read_to_string(dir.join("config.json")).unwrap();
         assert_eq!(
             text,
-            "{\n  \"port\": 8787,\n  \"ai\": {\n    \"base_url\": \"\",\n    \"model\": \"\",\n    \"key\": \"\"\n  }\n}\n"
+            "{\n  \"port\": 8787,\n  \"ai\": {\n    \"protocol\": \"responses\",\n    \"base_url\": \"\",\n    \"model\": \"\",\n    \"key\": \"\"\n  }\n}\n"
         );
         fs::remove_dir_all(dir).unwrap();
     }

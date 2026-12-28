@@ -14,9 +14,8 @@ use serde_json::{Map, Value};
 /// The first answer and two corrections.
 const MAX_ATTEMPTS: usize = 3;
 
-/// A model behind an OpenAI-compatible API: Ollama, llama.cpp or a cloud one.
 pub struct Model {
-    protocol: Protocol,
+    pub(crate) protocol: Protocol,
     client: Client,
     base_url: String,
     key: Option<String>,
@@ -55,8 +54,11 @@ impl Model {
             .client
             .post(self.protocol.endpoint(&self.base_url))
             .json(&self.protocol.request(&self.name, instructions, messages));
-        if let Some(key) = &self.key {
-            request = request.bearer_auth(key);
+        for (name, value) in self
+            .protocol
+            .headers(self.key.as_deref().unwrap_or_default())
+        {
+            request = request.header(name, value);
         }
         let failed = |error: reqwest::Error| format!("AI 模型请求失败：{}", error.without_url());
         let response = request.send().await.map_err(failed)?;

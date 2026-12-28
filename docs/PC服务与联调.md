@@ -37,14 +37,21 @@ cargo run --manifest-path apps/Cargo.toml -p hc-admin
 - `config.json` 提供 `port`、`ai.base_url`、`ai.model`、`ai.key`。服务端优先使用非空环境变量 `HC_BIND`、`HC_TOKEN`、`HC_AI_BASE_URL`、`HC_AI_MODEL`、`HC_AI_KEY`。用管理端联调时，保持监听地址为 127.0.0.1、端口与配置文件一致。保存配置后重启服务生效。
 - AI 可按需接入本地 OpenAI 兼容模型。以 Ollama 为例，填入 `http://127.0.0.1:11434/v1` 和本机已安装的模型名，测试连接后保存并重启。模板回测可独立使用。PC 窗口提供模型配置和连接测试，生成草稿用下方接口。
 
+客户端首次连接成功后，将最近一次使用的地址和令牌一起存入本机安全存储。iOS 使用钥匙串，Android 使用 Keystore 保护密钥，Windows 使用凭据管理器保护密钥。重启时自动验证。服务暂时不可用时可留空令牌重连。服务返回 401 后输入新令牌。
+
 ### AI 协议和模型
 
-在「服务管理」填写服务商提供的基址（通常以 `/v1` 结尾）。先设置密钥，点击「获取模型」选择完整 ID，再按服务商要求选择协议。点击「测试 AI 连接」会向模型发送一次简短请求，费用取决于服务商。保存配置后重启服务。
+在「服务管理」填写服务商提供的基址（通常以 `/v1` 结尾）。先选择协议并设置密钥，再点击「获取模型」选择完整 ID。点击「测试 AI 连接」会向模型发送一次简短请求，费用取决于服务商。保存配置后重启服务。
 
 | 界面 | 配置项 ai.protocol | 请求路径（相对基址） |
 | --- | --- | --- |
-| Chat Completions | chat_completions（默认） | /chat/completions |
-| OpenAI Responses | responses | /responses |
+| Chat Completions | chat_completions | /chat/completions |
+| OpenAI Responses | responses（默认） | /responses |
+| Anthropic Messages | anthropic | /messages |
+
+Anthropic 官方基址为 `https://api.anthropic.com/v1`，模型列表和推理都使用 `x-api-key` 和 `anthropic-version: 2023-06-01`。兼容网关请填写其提供的版本基址。
+
+管理端将所选协议明确写入配置。省略协议的旧配置使用 Responses，使用 Chat Completions 的部署请显式选择并保存。重启后可在「生效协议」或健康检查的 protocol 字段核对。
 
 「获取模型」读取 /models。网关返回分组权限错误时，先核对完整模型 ID（包括大小写、连字符）和所选协议，再检查令牌分组。模型目录可见性与实际推理权限可能不同。
 
@@ -94,6 +101,7 @@ $hcReport.metrics | Format-List
 | POST /screener/query | 返回 as_of、total、rows。total 为截断前数量。支持下文的范围、排序和过滤选项。 |
 | GET /templates?symbol=sh510300 | 返回模板数组，每项包括可读规则 rules 和完整策略 spec。 |
 | GET /strategies | 返回已保存策略列表。 |
+| DELETE /strategies/{id} | 从列表移除策略并停止分钟提醒，保留历史信号与复盘。成功返回策略 ID，已删除或不存在返回 404。 |
 | POST /strategies | 提交 `{spec}` 新建，提交 `{id,spec}` 增加版本。返回 id、version、created_at、spec。 |
 | POST /backtests | 提交完整 spec，可选 start、initial_cash。返回 as_of、stale、rules、metrics、trades、skipped、equity。 |
 | POST /ai/drafts | 提交 symbol、request（1 至 2,000 字）和可选 current（完整策略）。202 返回任务，记录 id。 |

@@ -1,6 +1,9 @@
 //! The app against a running server and real market data:
 //! `HC_TOKEN=.. cargo test --test live -- --ignored`
 
+#[allow(dead_code)]
+mod common;
+
 use std::{env, sync::Arc, time::Duration};
 
 use nsh_engine::{EngineConfig, Root};
@@ -10,7 +13,7 @@ use nsh_testing::{Headless, MemoryStorage, UreqNetwork};
 #[ignore = "needs a running server"]
 fn backtests_a_template_on_real_data() {
     let slow = Duration::from_secs(60);
-    let mut config = EngineConfig::new(Root::of::<hc_mobile::App>());
+    let mut config = EngineConfig::new(Root::of::<common::TestApp>());
     config.network = Some(Arc::new(UreqNetwork::new()));
     config.storage = Some(MemoryStorage::new([]));
     let mut app = Headless::start(config).unwrap();
