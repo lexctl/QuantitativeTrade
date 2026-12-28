@@ -1,0 +1,94 @@
+name: HcApp packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: cargo build --release --workspace --locked
+      - run: cargo build --release --workspace --locked --manifest-path apps/Cargo.toml
+      - name: Collect Windows programs
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/release/hc-server.exe,apps/target/release/hc-admin.exe,apps/target/release/hc-mobile.exe -Destination dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: HcApp-Windows-x64
+          path: dist/*.exe
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Android toolchain
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup target add aarch64-linux-android
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o nsh.tar.gz https://github.com/longbridge/nsh/releases/download/v0.10.1/nsh-linux-x86_64.tar.gz
+          echo '2db39dbf996459f477d34d7ab95e730ec4af1902965fd0b6cb9ea34bc1a18ed6  nsh.tar.gz' | sha256sum -c -
+          tar -xzf nsh.tar.gz
+          echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+      - name: Build and verify APK
+        working-directory: apps/mobile
+        shell: bash
+        run: |
+          nsh package --target android --abi arm64-v8a --format apk --out "$RUNNER_TEMP/apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$RUNNER_TEMP"/apk/*.apk
+      - uses: actions/upload-artifact@v6
+        with:
+          name: HcApp-Android-arm64
+          path: ${{ runner.temp }}/apk/*.apk
+          if-no-files-found: error
+
+  ipa:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare iPhone toolchain
+        shell: bash
+        run: |
+          xcrun --sdk iphoneos --show-sdk-version
+          rustup update stable --no-self-update
+          rustup target add aarch64-apple-ios
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o nsh.tar.gz https://github.com/longbridge/nsh/releases/download/v0.10.1/nsh-macos-arm64.tar.gz
+          echo 'cc5d47a2b914517ccf87d1077562daf8c4f1849ae2bd5a885290642f1aa50678  nsh.tar.gz' | shasum -a 256 -c -
+          tar -xzf nsh.tar.gz
+          echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Build unsigned IPA
+        shell: bash
+        working-directory: apps/mobile
+        run: |
+          nsh package --target ios --out "$RUNNER_TEMP/Payload"
+          cd "$RUNNER_TEMP"
+          app=Payload/HcApp.app
+          plutil -lint "$app/Info.plist"
+          executable=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
+          xcrun lipo "$app/$executable" -verify_arch arm64
+          zip -qry HcApp-unsigned.ipa Payload
+          unzip -tq HcApp-unsigned.ipa
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: HcApp-iOS
+          path: ${{ runner.temp }}/HcApp-unsigned.ipa
+          if-no-files-found: error
