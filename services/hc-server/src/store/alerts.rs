@@ -126,7 +126,8 @@ impl Store {
         self.lock()
             .prepare(
                 "SELECT id, spec, version, minutes, end_time, side, price FROM alerts
-             JOIN strategy_versions USING(strategy_id,version) ORDER BY id LIMIT 50",
+             JOIN strategy_versions USING(strategy_id,version)
+             WHERE id NOT IN (SELECT id FROM read_alerts) ORDER BY id LIMIT 50",
             )?
             .query_map([], |row| {
                 let spec = from_json(1, &row.get::<_, String>(1)?)?;
@@ -145,6 +146,9 @@ impl Store {
     }
 
     pub(crate) fn acknowledge(&self, id: i64) -> Result<usize> {
-        self.lock().execute("DELETE FROM alerts WHERE id=?1", [id])
+        self.lock().execute(
+            "INSERT OR IGNORE INTO read_alerts SELECT id FROM alerts WHERE id=?1",
+            [id],
+        )
     }
 }

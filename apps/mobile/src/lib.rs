@@ -1,6 +1,7 @@
 mod home;
 mod market;
 mod profile;
+mod review;
 mod screener;
 pub mod server;
 mod strategy;

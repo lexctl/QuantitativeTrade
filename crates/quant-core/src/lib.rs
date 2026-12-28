@@ -4,6 +4,7 @@ pub mod adjust;
 pub mod backtest;
 pub mod bar;
 pub mod indicator;
+pub mod review;
 pub mod screener;
 pub mod series;
 pub mod strategy;

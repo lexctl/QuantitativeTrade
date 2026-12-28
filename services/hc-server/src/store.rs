@@ -1,4 +1,5 @@
 pub(crate) mod alerts;
+pub(crate) mod reviews;
 
 use std::{
     path::Path,
@@ -62,6 +63,13 @@ CREATE TABLE IF NOT EXISTS alerts (
     minutes INTEGER NOT NULL, end_time TEXT NOT NULL, side TEXT NOT NULL, price REAL NOT NULL,
     UNIQUE(strategy_id, version, minutes, end_time, side)
 );
+CREATE TABLE IF NOT EXISTS read_alerts (id INTEGER PRIMARY KEY);
+CREATE INDEX IF NOT EXISTS alert_times ON alerts(end_time);
+CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY, date TEXT NOT NULL, model TEXT NOT NULL,
+    snapshot TEXT NOT NULL, status TEXT NOT NULL, report TEXT, error TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_review ON reviews(date) WHERE status='running';
 CREATE TABLE IF NOT EXISTS watchlist (
     symbol TEXT PRIMARY KEY, position INTEGER NOT NULL
 );
@@ -117,6 +125,10 @@ impl Store {
         // Safe with WAL, and saves a disk flush for each of 7000 histories.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.execute_batch(SCHEMA)?;
+        connection.execute(
+            "UPDATE reviews SET status='failed', error='服务重启，请重试' WHERE status='running'",
+            [],
+        )?;
         connection.execute(
             "UPDATE ai_runs SET status = 'failed', error = '服务重启，生成已中断'
              WHERE status = 'running'",

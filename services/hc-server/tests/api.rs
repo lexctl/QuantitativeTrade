@@ -103,6 +103,7 @@ async fn quote_lines(Path(query): Path<String>) -> String {
 }
 
 struct Fixture {
+    store: Store,
     app: Router,
     upstream: Arc<Upstream>,
 }
@@ -141,8 +142,10 @@ impl Fixture {
         .unwrap();
         let model = (!replies.is_empty())
             .then(|| Model::new(&format!("{url}/v1/"), "test-model", None).unwrap());
-        let services = Services::new(Store::in_memory().unwrap(), market, model);
+        let store = Store::in_memory().unwrap();
+        let services = Services::new(store.clone(), market, model);
         Self {
+            store,
             app: hc_server::app(TOKEN, services).unwrap(),
             upstream,
         }
@@ -197,6 +200,74 @@ impl Fixture {
 
 fn dual_ma() -> Value {
     serde_json::to_value(template::dual_ma("sh510300")).unwrap()
+}
+
+#[tokio::test]
+async fn ai_reviews_use_the_published_snapshot_and_retain_their_inputs() {
+    use quant_core::screener::{ScreenRow, Technicals};
+    let analysis = json!({"market":"市场", "watchlist":"自选", "signals":"信号", "risks":"风险", "next_session":"明日观察"});
+    let fixture = Fixture::new(&[analysis.to_string(), "{}".into()]).await;
+    let request = json!({"date":"2026-12-28"});
+    assert_eq!(
+        fixture.post("/api/v1/reviews", request.clone()).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let row = ScreenRow {
+        symbol: "sh510300".into(),
+        name: "沪深300ETF".into(),
+        price: 4.0,
+        change: 1.2,
+        amount: 1e8,
+        turnover: None,
+        pe: None,
+        pb: None,
+        market_cap: None,
+        technicals: Technicals::default(),
+        days: 10,
+    };
+    fixture
+        .store
+        .publish_screen("2026-12-28".parse().unwrap(), &[row])
+        .unwrap();
+    fixture.store.set_watchlist(&["sh510300".into()]).unwrap();
+    let (_, page) = fixture.get("/api/v1/reviews").await;
+    assert_eq!(page["snapshot"]["etfs"]["up"], 1);
+    assert_eq!(page["snapshot"]["etfs"]["amount_yi"], 1.0);
+    assert_eq!(
+        fixture
+            .post("/api/v1/reviews", json!({"date":"2026-12-27"}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    for expected in ["done", "failed"] {
+        let (status, run) = fixture.post("/api/v1/reviews", request.clone()).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+        let path = format!("/api/v1/reviews/{}", run["info"]["id"]);
+        fixture.store.set_watchlist(&[]).unwrap();
+        let mut result = run;
+        for _ in 0..100 {
+            result = fixture.get(&path).await.1;
+            if result["info"]["status"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(result["info"]["status"], expected, "{result}");
+        if expected == "done" {
+            assert_eq!(result["report"], analysis);
+            assert_eq!(result["snapshot"], page["snapshot"]);
+        } else {
+            assert!(result["error"].is_string());
+        }
+    }
+    assert_eq!(
+        fixture.get("/api/v1/reviews").await.1["history"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]

@@ -17,6 +17,7 @@ use quant_core::{
     adjust::{adjustments, cumulative},
     backtest::{self, BacktestConfig, BacktestResult},
     bar::{Bar, PRICE_SCALE},
+    review::{Review, ReviewPage},
     screener::{Screen, ScreenRow},
     strategy::{self, StrategySpec},
     template,
@@ -176,6 +177,8 @@ pub fn routes(services: Arc<Services>) -> Router {
         .route("/api/v1/alerts", get(alerts::list).post(alerts::configure))
         .route("/api/v1/alerts/{id}/ack", post(alerts::ack))
         .route("/api/v1/health", get(health))
+        .route("/api/v1/reviews", get(reviews).post(start_review))
+        .route("/api/v1/reviews/{id}", get(review))
         .route("/api/v1/instruments", get(instruments))
         .route("/api/v1/quotes", get(quotes))
         .route("/api/v1/charts/{symbol}", get(chart))
@@ -510,6 +513,63 @@ async fn sync_status(State(services): Shared) -> Reply<SyncStatus> {
         .await
         .map(Json)
         .map_err(ApiError::internal)
+}
+
+async fn reviews(State(services): Shared) -> Reply<ReviewPage> {
+    Ok(Json(blocking(move || services.store.review_page()).await?))
+}
+
+async fn review(State(services): Shared, Path(id): Path<i64>) -> Reply<Review> {
+    services
+        .store
+        .review(id)?
+        .map(Json)
+        .ok_or_else(ApiError::missing)
+}
+
+#[derive(Deserialize)]
+struct ReviewRequest {
+    date: NaiveDate,
+}
+
+async fn start_review(
+    State(services): Shared,
+    Json(request): Json<ReviewRequest>,
+) -> Result<(StatusCode, Json<Review>), ApiError> {
+    let model = services.model.as_ref().ok_or_else(|| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "请先在管理端配置 AI 模型".into(),
+        )
+    })?;
+    let store = services.store.clone();
+    let snapshot = blocking(move || store.review_snapshot())
+        .await?
+        .ok_or_else(|| ApiError::bad("请先在选股页同步收盘数据"))?;
+    if snapshot.date != request.date {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "收盘快照已更新，请刷新复盘页".into(),
+        ));
+    }
+    let id = services
+        .store
+        .start_review(&snapshot, &model.name)?
+        .ok_or_else(|| ApiError(StatusCode::CONFLICT, "当天复盘正在生成，请刷新查看".into()))?;
+    let job = services.store.review(id)?.ok_or_else(ApiError::missing)?;
+    tokio::spawn(async move {
+        let _turn = services.ai_turn.acquire().await;
+        let outcome = services
+            .model
+            .as_ref()
+            .expect("model checked")
+            .review(&snapshot)
+            .await;
+        if let Err(error) = services.store.finish_review(id, outcome) {
+            eprintln!("review {id}: {error}");
+        }
+    });
+    Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
 #[derive(Deserialize)]

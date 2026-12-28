@@ -1,4 +1,4 @@
-//! The signed-in app: four pages over one session.
+//! The signed-in app.
 
 mod alerts;
 
@@ -7,7 +7,7 @@ use nsh_base::button;
 use nsh_core::{element::Owner, prelude::*};
 
 use crate::{
-    market, profile, screener,
+    market, profile, review, screener,
     server::{Health, Instrument, Server},
     strategy,
 };
@@ -17,6 +17,7 @@ pub enum Tab {
     Market,
     Screener,
     Strategy,
+    Review,
     Profile,
 }
 
@@ -98,6 +99,10 @@ pub fn home(
                     move || strategy::page(session, strategy),
                 ))
                 .child(when(
+                    move || tab.get() == Tab::Review,
+                    move || review::page(session),
+                ))
+                .child(when(
                     move || tab.get() == Tab::Profile,
                     move || profile::page(session),
                 )),
@@ -127,6 +132,13 @@ pub fn home(
                     "策略",
                     "tab-strategy",
                     icon::STRATEGY,
+                ))
+                .child(tab_item(
+                    tab,
+                    Tab::Review,
+                    "复盘",
+                    "tab-review",
+                    icon::REVIEW,
                 ))
                 .child(tab_item(
                     tab,

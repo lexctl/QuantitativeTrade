@@ -4,6 +4,7 @@ use chrono::{NaiveDate, NaiveTime};
 use nsh_core::prelude::*;
 use quant_core::{
     backtest::BacktestResult,
+    review::{Review, ReviewPage},
     screener::{Screen, ScreenRow},
     strategy::StrategySpec,
 };
@@ -245,6 +246,18 @@ impl Server {
 
     pub async fn templates(&self, symbol: &str) -> Result<Vec<Explained>, String> {
         self.get(&format!("/templates?symbol={symbol}")).await
+    }
+
+    pub async fn reviews(&self) -> Result<ReviewPage, String> {
+        self.get("/reviews").await
+    }
+
+    pub async fn start_review(&self, date: NaiveDate) -> Result<Review, String> {
+        self.post("/reviews", json!({"date":date})).await
+    }
+
+    pub async fn review(&self, id: i64) -> Result<Review, String> {
+        self.get(&format!("/reviews/{id}")).await
     }
 
     pub async fn inbox(&self) -> Result<Inbox, String> {

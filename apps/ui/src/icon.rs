@@ -9,6 +9,7 @@ pub const MARKET: &str = "M6 3v4m0 10v4M3 7h6v10H3z M17 3v2m0 8v8M14 5h6v8h-6z";
 /// A funnel: screening the market down to what matches.
 pub const SCREEN: &str = "M4 5h16l-6 7v6l-4 2v-8z";
 pub const STRATEGY: &str = "M12 3l10 5-10 5L2 8z M2 12l10 5 10-5M2 16l10 5 10-5";
+pub const REVIEW: &str = "M5 3h14v18H5z M8 8h8 M8 12h5 M8 16l2 2 5-5";
 pub const PROFILE: &str = "M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a8 6 0 0 1 16 0v2";
 pub const DATA: &str = "M4 6c0-5 16-5 16 0s-16 5-16 0v12c0 5 16 5 16 0V6M4 12c0 5 16 5 16 0";
 pub const FORWARD: &str = "M9 5l7 7-7 7";

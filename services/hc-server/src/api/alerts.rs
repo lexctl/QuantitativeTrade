@@ -239,6 +239,28 @@ mod tests {
         assert_eq!(alerts[0]["end_time"], "2024-06-03 09:33:00");
         assert_eq!(alerts[1]["side"], "sell");
         store.acknowledge(1).unwrap();
+        let day = rows[0].bar.date;
+        store
+            .publish_screen(
+                day,
+                &[ScreenRow {
+                    symbol: spec.symbol.clone(),
+                    name: "ETF".into(),
+                    price: 4.0,
+                    change: 1.0,
+                    amount: 2e8,
+                    turnover: None,
+                    pe: None,
+                    pb: None,
+                    market_cap: None,
+                    technicals: Default::default(),
+                    days: 10,
+                }],
+            )
+            .unwrap();
+        let review = store.review_snapshot().unwrap().unwrap();
+        assert_eq!((review.buys, review.sells), (1, 1));
+        assert!((review.signals[1].to_close_pct.unwrap() + 20.0).abs() < 1e-6);
         scan(&services, now + 30, true).await.unwrap();
         assert_eq!(store.unread_alerts().unwrap().len(), 1);
         let old = store.monitors().unwrap().remove(0);
