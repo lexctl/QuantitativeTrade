@@ -41,7 +41,7 @@ impl Store {
                 .prepare(
                     "SELECT spec, version, minutes, end_time, side, price FROM alerts
                  JOIN strategy_versions USING(strategy_id,version)
-                 WHERE end_time >= ?1 AND end_time < ?2 ORDER BY end_time DESC, id DESC",
+                 WHERE minutes > 0 AND end_time >= ?1 AND end_time < ?2 ORDER BY end_time DESC, id DESC",
                 )?
                 .query_map(
                     params![value, date.succ_opt().unwrap().to_string()],

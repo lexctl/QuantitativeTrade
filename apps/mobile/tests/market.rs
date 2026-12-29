@@ -13,6 +13,8 @@ fn etf_quote() -> Value {
         "name": "沪深300ETF",
         "date": "2026-12-28",
         "price": 4.182,
+        "time": "10:15:19",
+        "volume": 228925600,
         "prev_close": 4.13,
         "change_pct": 1.26,
         "open": 4.121,
@@ -78,7 +80,7 @@ fn chart(stale: bool) -> Value {
         "open": [4.10, 4.12, 4.15, 4.14, 4.17],
         "high": [4.16, 4.18, 4.20, 4.19, 4.24],
         "low": [4.08, 4.10, 4.13, 4.12, 4.15],
-        "close": [4.13, 4.16, 4.17, 4.16, 4.182],
+        "close": [4.13, 4.16, 4.17, 4.16, 4.13],
         "volume": [936467332_i64, 880000000, 910000000, 850000000, 990000000],
     })
 }
@@ -179,8 +181,8 @@ fn opens_a_detail_and_goes_back_to_the_list() {
     app.press("id:row-sh510300").unwrap();
     app.wait_for("用它写策略").unwrap();
     app.wait_for("日K线").unwrap();
-    app.wait_for("2026-12-26").unwrap();
-    // The quote comes from the watchlist: open/high/low, amount, turnover.
+    app.wait_for("2026-12-28").unwrap();
+    app.wait_for("2026-12-28 10:15:19").unwrap();
     assert!(app.screen().shows("今开"));
     assert!(app.screen().shows("4.121"));
     assert!(app.screen().shows("4.203"));
@@ -191,8 +193,17 @@ fn opens_a_detail_and_goes_back_to_the_list() {
     // An ETF has no PE, so it is left out.
     assert!(!app.screen().shows("市盈率"));
     // The readout of the last bar.
-    assert!(app.screen().shows("9.90亿"));
-    assert!(app.screen().shows("+0.53%"));
+    assert!(app.screen().shows("2.29亿"));
+    assert!(app.screen().shows("+1.26%"));
+    assert!(
+        fixture
+            .network
+            .requests()
+            .iter()
+            .filter(|request| request.url.ends_with("/quotes?symbols=sh510300"))
+            .count()
+            >= 2
+    );
     let chart_requested = fixture
         .network
         .requests()
@@ -205,6 +216,43 @@ fn opens_a_detail_and_goes_back_to_the_list() {
     app.wait_for("id:row-sh510300").unwrap();
     assert!(app.screen().shows("自选"));
     assert!(!app.screen().shows("用它写策略"));
+}
+
+#[test]
+fn replays_earlier_snapshots() {
+    let mut online = health();
+    online.2["ticks"] = json!({"trading": true});
+    let mut fixture = connect(vec![
+        online,
+        ("GET /watchlist", 200, json!(["sh510300"])),
+        ("GET /quotes?symbols=sh510300", 200, json!([etf_quote()])),
+        (INDICES_ROUTE, 200, indices()),
+        ("GET /charts/sh510300?adjusted=true", 200, chart(false)),
+        (
+            "GET /ticks/sh510300",
+            200,
+            json!({
+                "dates":["2026-12-28","2026-12-25"],"date":"2026-12-28",
+                "points":[{"time":"09:30:00","price":4.001},{"time":"09:30:03","price":4.002}]
+            }),
+        ),
+        (
+            "GET /ticks/sh510300?date=2026-12-25",
+            200,
+            json!({
+                "dates":["2026-12-28","2026-12-25"],"date":"2026-12-25",
+                "points":[{"time":"14:56:00","price":3.999}]
+            }),
+        ),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("id:row-sh510300").unwrap();
+    app.press("id:row-sh510300").unwrap();
+    app.wait_for("id:tick-chart").unwrap();
+    app.press("id:tick-play").unwrap();
+    app.wait_for("09:30:03    4.002    2/2").unwrap();
+    app.press("前日").unwrap();
+    app.wait_for("14:56:00    3.999    1/1").unwrap();
 }
 
 #[test]
@@ -307,7 +355,7 @@ fn switching_periods_shows_exchange_times_and_returns_to_daily_ranges() {
     let app = &mut fixture.app;
     app.wait_for("id:row-sh510300").unwrap();
     app.press("id:row-sh510300").unwrap();
-    app.wait_for("2026-12-26").unwrap();
+    app.wait_for("2026-12-28").unwrap();
     app.press("5分").unwrap();
     app.wait_for("12-25 09:55").unwrap();
     app.press("120根").unwrap();
@@ -328,11 +376,11 @@ fn switching_to_raw_prices_asks_again_and_says_when_stale() {
     let app = &mut fixture.app;
     app.wait_for("id:row-sh510300").unwrap();
     app.press("id:row-sh510300").unwrap();
-    app.wait_for("2026-12-26").unwrap();
+    app.wait_for("2026-12-28").unwrap();
     assert!(!app.screen().shows("行情暂未更新，显示的是已保存的数据"));
     app.press("不复权").unwrap();
     app.wait_for("行情暂未更新，显示的是已保存的数据").unwrap();
-    app.wait_for("2026-12-26").unwrap();
+    app.wait_for("2026-12-28").unwrap();
     let raw_requested = fixture
         .network
         .requests()

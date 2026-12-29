@@ -1,14 +1,16 @@
 use std::sync::Weak;
 
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use quant_core::{series::Series, strategy::Evaluator};
 
 use super::*;
-use crate::store::alerts::{Alert, Monitor, Trigger};
+use crate::store::alerts::{Alert, Monitor, PriceWatch, Trigger};
 
 #[derive(Serialize)]
 pub(super) struct Inbox {
     monitors: Vec<Monitor>,
     alerts: Vec<Alert>,
+    price_watches: Vec<PriceWatch>,
 }
 
 #[derive(Deserialize)]
@@ -22,7 +24,60 @@ pub(super) async fn list(State(services): Shared) -> Reply<Inbox> {
     Ok(Json(Inbox {
         monitors: services.store.monitors()?,
         alerts: services.store.unread_alerts()?,
+        price_watches: services.store.price_watches()?,
     }))
+}
+
+pub(super) async fn subscribe(State(services): Shared, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.max_message_size(1024).on_upgrade(move |mut socket| async move {
+        let mut changes = services.changes.subscribe();
+        loop {
+            let Ok(Json(inbox)) = list(State(services.clone())).await else { break };
+            let Ok(text) = serde_json::to_string(&inbox) else { break };
+            let send = socket.send(Message::Text(text.into()));
+            if !matches!(tokio::time::timeout(Duration::from_secs(5), send).await, Ok(Ok(()))) {
+                break;
+            }
+            tokio::select! {
+                _ = changes.changed() => {},
+                _ = tokio::time::sleep(Duration::from_secs(15)) => {},
+                frame = socket.recv() => {
+                    if !matches!(frame, Some(Ok(Message::Pong(_) | Message::Ping(_)))) { break; }
+                }
+            }
+        }
+    })
+}
+
+#[derive(Deserialize)]
+pub(super) struct PriceSetting {
+    strategy_id: i64,
+    version: i64,
+    above: bool,
+    target: Option<f64>,
+}
+
+pub(super) async fn price(
+    State(services): Shared,
+    Json(setting): Json<PriceSetting>,
+) -> Reply<Inbox> {
+    if setting
+        .target
+        .is_some_and(|value| !value.is_finite() || value <= 0.0)
+    {
+        return Err(ApiError::bad("请输入有效的正数价格"));
+    }
+    if !services.store.set_price_watch(
+        setting.strategy_id,
+        setting.version,
+        setting.above,
+        setting.target,
+        &beijing(unix_now()).to_string(),
+    )? {
+        return Err(ApiError::bad("请重新打开策略的最新版本"));
+    }
+    services.changes.send_replace(());
+    list(State(services)).await
 }
 
 pub(super) async fn configure(
@@ -40,15 +95,34 @@ pub(super) async fn configure(
     {
         return Err(ApiError::bad("请重新打开策略的最新版本"));
     }
+    services.changes.send_replace(());
     list(State(services)).await
 }
 
 pub(super) async fn ack(State(services): Shared, Path(id): Path<i64>) -> Reply<Inbox> {
     services.store.acknowledge(id)?;
+    services.changes.send_replace(());
     list(State(services)).await
 }
 
 pub(super) fn start(weak: Weak<Services>) {
+    let prices = weak.clone();
+    tokio::spawn(async move {
+        let mut clock = tokio::time::interval(Duration::from_secs(3));
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            clock.tick().await;
+            let Some(services) = prices.upgrade() else {
+                break;
+            };
+            let now = beijing(unix_now());
+            if trading(now)
+                && let Err(error) = scan_prices(&services).await
+            {
+                eprintln!("price alerts: {error}");
+            }
+        }
+    });
     tokio::spawn(async move {
         let mut first = true;
         while let Some(services) = weak.upgrade() {
@@ -57,10 +131,99 @@ pub(super) fn start(weak: Weak<Services>) {
             }
             first = false;
             drop(services);
-            let delay = 15 - (unix_now() - 3).rem_euclid(15);
-            tokio::time::sleep(Duration::from_secs(delay as u64)).await;
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            let second = now.as_secs() % 60;
+            let interval = if second < 11 { 2 } else { 5 };
+            let next = if second == 0 {
+                1
+            } else {
+                1 + ((second - 1) / interval + 1) * interval
+            };
+            let delay = Duration::from_secs(next - second)
+                - Duration::from_nanos(now.subsec_nanos() as u64);
+            tokio::time::sleep(delay).await;
         }
     });
+}
+
+pub(super) fn trading(now: NaiveDateTime) -> bool {
+    now.weekday().number_from_monday() <= 5
+        && matches!(now.hour()*60+now.minute(),570..=690 | 780..=900)
+}
+
+async fn scan_prices(services: &Services) -> rusqlite::Result<()> {
+    let watches = services.store.price_watches()?;
+    let mut symbols: Vec<_> = watches.iter().map(|watch| watch.symbol.clone()).collect();
+    if services.ticks.is_some() {
+        symbols.extend(services.store.watchlist()?);
+        symbols.extend(
+            services
+                .store
+                .monitors()?
+                .into_iter()
+                .map(|monitor| monitor.spec.symbol),
+        );
+    }
+    symbols.sort();
+    symbols.dedup();
+    let active = trading(beijing(unix_now()));
+    if let Some(ticks) = &services.ticks {
+        ticks.targets(symbols.len());
+    }
+    if !active {
+        return Ok(());
+    }
+    let mut samples = Vec::new();
+    for batch in symbols.chunks(MAX_SYMBOLS) {
+        let quotes = tokio::time::timeout(Duration::from_secs(5), services.market.quotes(batch))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let now = beijing(unix_now());
+        for watch in watches.iter().filter(|watch| batch.contains(&watch.symbol)) {
+            let quote = quotes.iter().find(|quote| quote.symbol == watch.symbol);
+            if apply_quote(&services.store, watch, quote, now)? {
+                services.changes.send_replace(());
+            }
+        }
+        samples.extend(
+            quotes
+                .into_iter()
+                .filter(|quote| batch.contains(&quote.symbol))
+                .map(|quote| (quote, now)),
+        );
+    }
+    if let Some(ticks) = &services.ticks {
+        let recorder = ticks.clone();
+        blocking(move || recorder.record(&samples)).await;
+    }
+    Ok(())
+}
+
+fn apply_quote(
+    store: &Store,
+    watch: &PriceWatch,
+    quote: Option<&Quote>,
+    now: NaiveDateTime,
+) -> rusqlite::Result<bool> {
+    let sample = quote
+        .and_then(|quote| Some((quote.date.and_time(quote.time?), quote.price)))
+        .filter(|(at, price)| {
+            trading(*at)
+                && *price > 0.0
+                && at.to_string() > watch.since
+                && (0..=15).contains(&(now - *at).num_seconds())
+        });
+    let Some((at, price)) = sample else {
+        return Ok(store.price_error(watch.id, Some("等待最新报价"))? > 0);
+    };
+    if (watch.above && price >= watch.target) || (!watch.above && price <= watch.target) {
+        return store.trigger_price(watch, &at.to_string(), price);
+    }
+    Ok(store.price_error(watch.id, None)? > 0)
 }
 
 async fn scan(services: &Services, now: i64, first: bool) -> rusqlite::Result<()> {
@@ -73,11 +236,22 @@ async fn scan(services: &Services, now: i64, first: bool) -> rusqlite::Result<()
             continue;
         }
         match check(services, &monitor, now).await {
-            Ok((last, signals)) => services.store.record_signals(&monitor, &last, &signals)?,
+            Ok((last, signals)) => {
+                let delay = due
+                    .filter(|end| end.to_string() == last && last > monitor.cursor)
+                    .map(|end| (beijing(unix_now()) - end).num_seconds().max(0));
+                services
+                    .store
+                    .record_signals(&monitor, &last, &signals, delay)?;
+            }
             Err(ApiError(_, error)) => {
+                if monitor.error.as_ref() == Some(&error) {
+                    continue;
+                }
                 services.store.monitor_error(monitor.id, &error)?;
             }
         }
+        services.changes.send_replace(());
     }
     Ok(())
 }
@@ -146,6 +320,60 @@ mod tests {
     use super::*;
     use crate::market::Urls;
     use quant_core::strategy::{Condition, Field, Operand, Operator};
+
+    #[test]
+    fn prices_require_a_fresh_quote_and_only_fire_once() {
+        let store = Store::in_memory().unwrap();
+        let spec = template::dual_ma("sh510300");
+        store.save_strategy(None, &spec, 0).unwrap();
+        let since = "2026-12-28 09:45:00";
+        let now =
+            NaiveDateTime::parse_from_str("2026-12-28 09:46:01", "%Y-%m-%d %H:%M:%S").unwrap();
+        let mut quote = Quote {
+            bids: [None; 5],
+            asks: [None; 5],
+            symbol: spec.symbol.clone(),
+            name: "ETF".into(),
+            date: now.date(),
+            time: Some(now.time()),
+            price: 4.0,
+            prev_close: 3.9,
+            change_pct: 0.0,
+            open: 4.0,
+            high: 4.0,
+            low: 4.0,
+            volume: 10,
+            amount: 40.0,
+            turnover: None,
+            pe: None,
+            pb: None,
+            market_cap: None,
+        };
+        store.set_price_watch(1, 1, true, Some(4.0), since).unwrap();
+        let watch = store.price_watches().unwrap().remove(0);
+        apply_quote(
+            &store,
+            &watch,
+            Some(&quote),
+            now + chrono::Duration::seconds(16),
+        )
+        .unwrap();
+        assert!(store.unread_alerts().unwrap().is_empty());
+        assert!(apply_quote(&store, &watch, Some(&quote), now).unwrap());
+        assert!(!apply_quote(&store, &watch, Some(&quote), now).unwrap());
+        assert!(store.price_watches().unwrap().is_empty());
+        store
+            .set_price_watch(1, 1, false, Some(3.8), since)
+            .unwrap();
+        let watch = store.price_watches().unwrap().remove(0);
+        assert!(!apply_quote(&store, &watch, Some(&quote), now).unwrap());
+        quote.price = 3.7;
+        assert!(apply_quote(&store, &watch, Some(&quote), now).unwrap());
+        assert_eq!(store.unread_alerts().unwrap().len(), 2);
+        store.set_price_watch(1, 1, true, Some(3.7), since).unwrap();
+        store.delete_strategy(1).unwrap();
+        assert!(store.price_watches().unwrap().is_empty());
+    }
 
     #[test]
     fn exchange_sessions_only_expect_completed_intervals() {
@@ -277,6 +505,7 @@ mod tests {
                     side: "buy",
                     price: 5.0,
                 }],
+                None,
             )
             .unwrap();
         assert_eq!(store.unread_alerts().unwrap().len(), 1);

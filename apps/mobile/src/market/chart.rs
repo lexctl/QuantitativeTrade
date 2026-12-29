@@ -12,7 +12,10 @@ use nsh_core::{
 };
 
 use super::{Part, State, format_amount, format_number, format_percent, retry, symbol_decimals};
-use crate::{home::Session, server::Chart};
+use crate::{
+    home::Session,
+    server::{Chart, Quote},
+};
 
 static RANGES: [&str; 4] = ["3月", "6月", "1年", "全部"];
 static PERIODS: [&str; 6] = ["日K线", "1分", "5分", "15分", "30分", "60分"];
@@ -28,6 +31,35 @@ const VOLUME_HEIGHT: f32 = 32.0;
 const GAP: f32 = 6.0;
 const PRICE_TOP: f32 = 4.0;
 const AXIS_FONT: &str = "tabular-nums 11px sans-serif";
+
+pub(super) fn update_daily(chart: &mut Chart, quote: &Quote) {
+    let Some(volume) = quote.volume else { return };
+    if !chart.times.is_empty()
+        || chart.dates.last().is_some_and(|date| *date > quote.date)
+        || volume <= 0
+        || quote.open <= 0.0
+        || quote.low <= 0.0
+        || quote.high < quote.open.max(quote.price)
+        || quote.low > quote.open.min(quote.price)
+    {
+        return;
+    }
+    if chart.dates.last() == Some(&quote.date) {
+        let index = chart.dates.len() - 1;
+        chart.open[index] = quote.open;
+        chart.high[index] = quote.high;
+        chart.low[index] = quote.low;
+        chart.close[index] = quote.price;
+        chart.volume[index] = volume;
+    } else {
+        chart.dates.push(quote.date);
+        chart.open.push(quote.open);
+        chart.high.push(quote.high);
+        chart.low.push(quote.low);
+        chart.close.push(quote.price);
+        chart.volume.push(volume);
+    }
+}
 
 pub(super) fn chart_card(session: Session, state: State) -> impl IntoElement {
     card(

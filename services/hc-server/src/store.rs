@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS monitors (
     version INTEGER NOT NULL, minutes INTEGER NOT NULL, cursor TEXT NOT NULL,
     last_bar TEXT, error TEXT
 );
+CREATE TABLE IF NOT EXISTS price_watches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, strategy_id INTEGER UNIQUE NOT NULL,
+    version INTEGER NOT NULL, above INTEGER NOT NULL, target REAL NOT NULL, since TEXT NOT NULL,
+    error TEXT
+);
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, strategy_id INTEGER NOT NULL, version INTEGER NOT NULL,
     minutes INTEGER NOT NULL, end_time TEXT NOT NULL, side TEXT NOT NULL, price REAL NOT NULL,
@@ -128,6 +133,9 @@ impl Store {
         // Safe with WAL, and saves a disk flush for each of 7000 histories.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.execute_batch(SCHEMA)?;
+        if !connection.column_exists(None, "monitors", "delay_seconds")? {
+            connection.execute_batch("ALTER TABLE monitors ADD COLUMN delay_seconds INTEGER")?;
+        }
         connection.execute(
             "UPDATE reviews SET status='failed', error='服务重启，请重试' WHERE status='running'",
             [],
@@ -460,6 +468,7 @@ impl Store {
             params![id, version, to_json(spec), now],
         )?;
         tx.execute("DELETE FROM monitors WHERE strategy_id = ?1", [id])?;
+        tx.execute("DELETE FROM price_watches WHERE strategy_id = ?1", [id])?;
         tx.commit()?;
         Ok(Some(SavedStrategy {
             id,
@@ -477,6 +486,7 @@ impl Store {
             [id],
         )?;
         tx.execute("DELETE FROM monitors WHERE strategy_id = ?1", [id])?;
+        tx.execute("DELETE FROM price_watches WHERE strategy_id = ?1", [id])?;
         tx.commit()?;
         Ok(deleted > 0)
     }

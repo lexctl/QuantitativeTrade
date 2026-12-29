@@ -19,9 +19,22 @@ const MAX_DETAIL: usize = 80;
 /// What the running server reports about itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Info {
+    pub ticks: Option<Ticks>,
     pub version: String,
     pub model: Option<String>,
     pub protocol: Option<hc_ai::Protocol>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Ticks {
+    pub targets: usize,
+    pub trading: bool,
+    pub rows_today: u64,
+    pub last_quote: Option<String>,
+    pub delay_seconds: Option<i64>,
+    pub bytes: u64,
+    pub error: Option<String>,
+    pub archive_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +48,7 @@ pub enum Health {
 
 #[derive(Deserialize)]
 struct Body {
+    ticks: Option<Ticks>,
     service: String,
     version: String,
     model: Option<String>,
@@ -55,6 +69,7 @@ pub async fn health(port: u16, token: &str) -> Health {
     }
     match serde_json::from_slice::<Body>(&response.body) {
         Ok(body) if body.service == "hc-server" => Health::Ok(Info {
+            ticks: body.ticks,
             version: body.version,
             model: body.model,
             protocol: body.protocol,

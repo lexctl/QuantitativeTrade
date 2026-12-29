@@ -2,13 +2,16 @@
 //! detail with its price chart.
 
 mod chart;
+mod replay;
 
+use chrono::{DateTime, Datelike, Timelike, Utc};
 use hc_ui::{
     AMBER, BACKGROUND, INK, LINE, MINT, MINT_DIM, MUTED, RAISED, card, field, heading, icon, muted,
     paint, primary, secondary, title, trend,
 };
 use nsh_base::{button, input};
 use nsh_core::prelude::*;
+use std::time::{Duration, SystemTime};
 
 use crate::{
     home::Session,
@@ -75,6 +78,7 @@ pub struct State {
     search_task: Task,
     detail: Signal<Option<Instrument>>,
     quote: Signal<Part<Quote>>,
+    quote_stale: Signal<bool>,
     quote_task: Task,
     chart: Signal<Part<Chart>>,
     chart_task: Task,
@@ -101,6 +105,7 @@ impl State {
             search_task: Task::new(),
             detail: signal(None),
             quote: signal(Part::Loading),
+            quote_stale: signal(false),
             quote_task: Task::new(),
             chart: signal(Part::Loading),
             chart_task: Task::new(),
@@ -241,14 +246,51 @@ fn load_quote(session: Session, state: State, symbol: String) {
                 wanted = current.symbol;
                 continue;
             }
+            let result = result.and_then(|quotes| {
+                quotes
+                    .into_iter()
+                    .find(|quote| quote.symbol == wanted)
+                    .ok_or_else(|| "没有这只标的的行情".to_owned())
+            });
             match result {
-                Ok(mut quotes) if !quotes.is_empty() => {
-                    state.quote.set(Part::Ready(quotes.remove(0)));
+                Ok(quote) => {
+                    let older = state.quote.with_untracked(|current| {
+                        matches!(current, Part::Ready(previous)
+                        if (previous.date,previous.time) > (quote.date,quote.time))
+                    });
+                    state.quote_stale.set(older);
+                    if older {
+                        return Ok(String::new());
+                    }
+                    if state.period.get_untracked() == 0 {
+                        state.chart.update(|part| {
+                            if let Part::Ready(chart) = part {
+                                chart::update_daily(chart, &quote);
+                            }
+                        });
+                    }
+                    for list in [state.watch, state.indices] {
+                        list.update(|part| {
+                            if let Part::Ready(quotes) = part
+                                && let Some(row) =
+                                    quotes.iter_mut().find(|row| row.symbol == wanted)
+                            {
+                                *row = quote.clone();
+                            }
+                        });
+                    }
+                    state.quote.set(Part::Ready(quote));
                 }
-                Ok(_) => state
-                    .quote
-                    .set(Part::Failed("没有这只标的的行情".to_owned())),
-                Err(error) => state.quote.set(Part::Failed(error)),
+                Err(error) => {
+                    if state
+                        .quote
+                        .with_untracked(|part| matches!(part, Part::Ready(_)))
+                    {
+                        state.quote_stale.set(true);
+                    } else {
+                        state.quote.set(Part::Failed(error));
+                    }
+                }
             }
             return Ok(String::new());
         }
@@ -286,7 +328,14 @@ fn request_chart(session: Session, state: State) {
                 continue;
             }
             match result {
-                Ok(chart) => state.chart.set(Part::Ready(chart)),
+                Ok(mut chart) => {
+                    if period == 0
+                        && let Part::Ready(quote) = state.quote.get_untracked()
+                    {
+                        chart::update_daily(&mut chart, &quote);
+                    }
+                    state.chart.set(Part::Ready(chart));
+                }
                 Err(error) => state.chart.update(|part| match part {
                     Part::Ready(chart) => chart.stale = true,
                     _ => *part = Part::Failed(error),
@@ -360,13 +409,11 @@ pub fn open(session: Session, state: State, instrument: Instrument) {
     state.adjusted.set(true);
     state.chart.set(Part::Loading);
     state.watch_task.message.set(String::new());
-    match cached_quote(state, &instrument.symbol) {
-        Some(quote) => state.quote.set(Part::Ready(quote)),
-        None => {
-            state.quote.set(Part::Loading);
-            load_quote(session, state, instrument.symbol.clone());
-        }
-    }
+    state.quote_stale.set(false);
+    state
+        .quote
+        .set(cached_quote(state, &instrument.symbol).map_or(Part::Loading, Part::Ready));
+    load_quote(session, state, instrument.symbol);
     request_chart(session, state);
 }
 
@@ -866,13 +913,19 @@ fn add_button(
 
 fn detail_page(session: Session, state: State) -> impl IntoElement {
     spawn(async move {
+        let mut last_minute = None;
         loop {
-            timer(std::time::Duration::from_secs(60)).await;
-            if state.period.get_untracked() != 0
-                && let Some(item) = state.detail.get_untracked()
-            {
+            let now = DateTime::<Utc>::from(SystemTime::now()) + chrono::Duration::hours(8);
+            let trading = now.weekday().number_from_monday() <= 5
+                && matches!(now.hour()*60 + now.minute(), 555..=691 | 780..=901);
+            timer(Duration::from_secs(if trading { 3 } else { 60 })).await;
+            let Some(item) = state.detail.get_untracked() else {
+                break;
+            };
+            load_quote(session, state, item.symbol);
+            let minute = DateTime::<Utc>::from(SystemTime::now()).timestamp() / 60;
+            if last_minute.replace(minute) != Some(minute) && state.period.get_untracked() != 0 {
                 request_chart(session, state);
-                load_quote(session, state, item.symbol);
             }
         }
     });
@@ -893,7 +946,11 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
                     .gap(px(10.0))
                     .child(view().flex_row().items_center().child(back_button(state)))
                     .child(quote_card(session, state, &instrument))
-                    .child(chart_card(session, state)),
+                    .child(chart_card(session, state))
+                    .child(when(
+                        move || session.health.with(|health|health.ticks.is_some()),
+                        move || replay::panel(session, state),
+                    )),
             ),
         )
         // Stays in view while the quote and chart scroll.
@@ -968,6 +1025,10 @@ fn quote_card(session: Session, state: State, instrument: &Instrument) -> impl I
             )
             .child(notice(state.watch_task))
             .child(quote_price(session, state, &code))
+            .child(when(
+                move || state.quote_stale.get(),
+                || muted("报价更新失败，显示上次行情"),
+            ))
             .child(when(
                 move || matches!(state.quote.get(), Part::Ready(_)),
                 move || {
@@ -1063,6 +1124,15 @@ fn trend_line(state: State, symbol: String) -> impl IntoElement {
             .tabular_nums()
             .text_color(color),
         )
+        .child(muted(move || {
+            SharedString::from(state.quote.with(|part| match part {
+                Part::Ready(quote) => match quote.time {
+                    Some(time) => format!("{} {time}", quote.date),
+                    None => quote.date.to_string(),
+                },
+                _ => String::new(),
+            }))
+        }))
 }
 
 #[derive(Clone, PartialEq)]

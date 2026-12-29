@@ -93,6 +93,39 @@ fn restores_login_until_the_server_rejects_it() {
 }
 
 #[test]
+fn alert_stream_reconnects_and_reads_the_latest_snapshot() {
+    use std::{net::TcpListener, time::Duration};
+    use tokio_tungstenite::tungstenite::{Message, accept};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let server = Server::new(&address, "test-token").unwrap();
+    let mut updates = server.subscribe();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let mut changed = || {
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), updates.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            updates.borrow_and_update().clone()
+        })
+    };
+    for minutes in [1, 5] {
+        let mut stream = accept(listener.accept().unwrap().0).unwrap();
+        let data =
+            json!({"monitors":[{"strategy_id":1,"version":1,"minutes":minutes}],"alerts":[]});
+        stream.send(Message::Text(data.to_string().into())).unwrap();
+        assert_eq!(changed().unwrap().monitors[0].minutes, minutes);
+        stream.close(None).unwrap();
+        assert!(changed().is_none());
+    }
+}
+
+#[test]
 fn explains_why_it_cannot_connect() {
     let mut wrong_token = connect(vec![("GET /health", 401, Value::Null)]);
     wrong_token.app.wait_for("令牌不正确").unwrap();

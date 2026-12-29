@@ -1,4 +1,5 @@
 mod alerts;
+mod ticks;
 
 use std::{
     sync::Arc,
@@ -44,9 +45,20 @@ pub struct Services {
     pub sync: Syncer,
     /// One model request at a time: a home GPU cannot serve more.
     ai_turn: Semaphore,
+    changes: tokio::sync::watch::Sender<()>,
+    ticks: Option<Arc<ticks::Recorder>>,
 }
 
 impl Services {
+    pub fn with_ticks(
+        mut self,
+        data: &std::path::Path,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        self.ticks = Some(Arc::new(
+            ticks::Recorder::open(data).map_err(std::io::Error::other)?,
+        ));
+        Ok(self)
+    }
     pub fn new(store: Store, market: Market, model: Option<Model>) -> Self {
         let sync = Syncer::new(store.clone(), Arc::new(market.clone()), SYNC_PAUSE);
         Self::with_sync(store, market, sync, model)
@@ -60,6 +72,8 @@ impl Services {
             model,
             sync,
             ai_turn: Semaphore::new(1),
+            changes: tokio::sync::watch::channel(()).0,
+            ticks: None,
         }
     }
 
@@ -72,7 +86,7 @@ impl Services {
         let expected = expected_end(beijing(now), minutes);
         let fetched = self.store.minute_fetch(symbol, minutes)?;
         let fresh = fetched.is_some_and(|(last, end)| {
-            last / 60 == now / 60 && (now - last < 15 || expected.is_none_or(|due| end >= due))
+            last / 60 == now / 60 && (now - last < 2 || expected.is_none_or(|due| end >= due))
         });
         let mut stale = false;
         let mut update = None;
@@ -172,15 +186,21 @@ impl From<rusqlite::Error> for ApiError {
 }
 
 pub fn routes(services: Arc<Services>) -> Router {
+    if let Some(recorder) = &services.ticks {
+        ticks::start_archive(Arc::downgrade(recorder));
+    }
     alerts::start(Arc::downgrade(&services));
     Router::new()
         .route("/api/v1/alerts", get(alerts::list).post(alerts::configure))
+        .route("/api/v1/alerts/ws", get(alerts::subscribe))
+        .route("/api/v1/alerts/price", post(alerts::price))
         .route("/api/v1/alerts/{id}/ack", post(alerts::ack))
         .route("/api/v1/health", get(health))
         .route("/api/v1/reviews", get(reviews).post(start_review))
         .route("/api/v1/reviews/{id}", get(review))
         .route("/api/v1/instruments", get(instruments))
         .route("/api/v1/quotes", get(quotes))
+        .route("/api/v1/ticks/{symbol}", get(ticks::series))
         .route("/api/v1/charts/{symbol}", get(chart))
         .route("/api/v1/watchlist", get(watchlist).put(set_watchlist))
         .route("/api/v1/templates", get(templates))
@@ -198,7 +218,9 @@ pub fn routes(services: Arc<Services>) -> Router {
 
 #[derive(Serialize)]
 struct Health {
+    ticks: Option<ticks::Status>,
     minute_alerts: bool,
+    alert_push: bool,
     service: &'static str,
     version: &'static str,
     /// The AI model in use, if one is set up.
@@ -208,7 +230,12 @@ struct Health {
 
 async fn health(State(services): Shared) -> Json<Health> {
     Json(Health {
+        ticks: services
+            .ticks
+            .as_ref()
+            .map(|recorder| recorder.status(beijing(unix_now()))),
         minute_alerts: true,
+        alert_push: true,
         service: "hc-server",
         version: env!("CARGO_PKG_VERSION"),
         model: services.model.as_ref().map(|model| model.name.clone()),
@@ -401,6 +428,7 @@ async fn delete_strategy(State(services): Shared, Path(id): Path<i64>) -> Reply<
     if !services.store.delete_strategy(id)? {
         return Err(ApiError::missing());
     }
+    services.changes.send_replace(());
     Ok(Json(id))
 }
 
@@ -416,11 +444,12 @@ async fn save_strategy(
     Json(request): Json<SaveStrategy>,
 ) -> Reply<SavedStrategy> {
     check_spec(&request.spec)?;
-    services
+    let saved = services
         .store
         .save_strategy(request.id, &request.spec, unix_now())?
-        .map(Json)
-        .ok_or_else(ApiError::missing)
+        .ok_or_else(ApiError::missing)?;
+    services.changes.send_replace(());
+    Ok(Json(saved))
 }
 
 #[derive(Deserialize)]

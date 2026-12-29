@@ -109,6 +109,8 @@ impl Fake {
             false => self.price(i - 1, days[i - 1]),
         };
         Quote {
+            bids: [None;5], asks: [None;5],
+            time: None,
             symbol: symbol.to_owned(),
             name: symbol.to_owned(),
             date: days[i],

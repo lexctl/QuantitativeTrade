@@ -20,6 +20,9 @@ hc-ui = { path = "../ui" }
 quant-core = { path = "../../crates/quant-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+futures-util = "0.3"
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["svg", "net"] }

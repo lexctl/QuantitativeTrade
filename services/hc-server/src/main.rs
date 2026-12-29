@@ -54,7 +54,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Store::open(&data.join("hcapp.sqlite"))?,
         Market::new(Urls::default())?,
         model,
-    );
+    )
+    .with_ticks(&data)?;
     let sync = services.sync.clone();
     let app = hc_server::app(&resolved.token, services)?;
     let listener = tokio::net::TcpListener::bind(resolved.bind)

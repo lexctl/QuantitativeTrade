@@ -20,6 +20,9 @@ pub struct Server {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Health {
+    pub ticks: Option<TickStatus>,
+    #[serde(default)]
+    pub alert_push: bool,
     #[serde(default)]
     pub minute_alerts: bool,
     pub service: String,
@@ -27,18 +30,48 @@ pub struct Health {
     pub model: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TickStatus {
+    pub trading: bool,
+}
+
+#[derive(Clone, PartialEq, Deserialize, Default)]
+pub struct TickSeries {
+    pub dates: Vec<NaiveDate>,
+    pub date: Option<NaiveDate>,
+    pub points: Vec<TickPoint>,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct TickPoint {
+    pub time: NaiveTime,
+    pub price: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct Inbox {
+    #[serde(default)]
+    pub price_watches: Vec<PriceWatch>,
     pub alerts: Vec<Alert>,
     pub monitors: Vec<Monitor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Monitor {
+    pub delay_seconds: Option<i64>,
     pub strategy_id: i64,
     pub version: i64,
     pub minutes: u8,
     pub last_bar: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PriceWatch {
+    pub strategy_id: i64,
+    pub version: i64,
+    pub above: bool,
+    pub target: f64,
     pub error: Option<String>,
 }
 
@@ -66,6 +99,8 @@ pub struct Quote {
     pub symbol: String,
     pub name: String,
     pub date: NaiveDate,
+    pub time: Option<NaiveTime>,
+    pub volume: Option<i64>,
     pub price: f64,
     pub prev_close: f64,
     /// In percent.
@@ -206,6 +241,11 @@ impl Server {
             .await
     }
 
+    pub async fn ticks(&self, symbol: &str, day: Option<NaiveDate>) -> Result<TickSeries, String> {
+        let query = day.map(|date| format!("?date={date}")).unwrap_or_default();
+        self.get(&format!("/ticks/{symbol}{query}")).await
+    }
+
     /// `adjusted` history leads up to today's real price without gaps.
     pub async fn chart(
         &self,
@@ -264,6 +304,81 @@ impl Server {
 
     pub async fn inbox(&self) -> Result<Inbox, String> {
         self.get("/alerts").await
+    }
+
+    pub async fn price_watch(
+        &self,
+        key: (i64, i64),
+        above: bool,
+        target: Option<f64>,
+    ) -> Result<Inbox, String> {
+        self.post(
+            "/alerts/price",
+            json!({"strategy_id":key.0,"version":key.1,"above":above,"target":target}),
+        )
+        .await
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<Option<Inbox>> {
+        use futures_util::StreamExt;
+        use std::time::Duration;
+        use tokio::time::timeout;
+        use tokio_tungstenite::{
+            connect_async,
+            tungstenite::{Message, client::IntoClientRequest},
+        };
+
+        let (sender, receiver) = tokio::sync::watch::channel(None);
+        let url = format!("{}/alerts/ws", self.base.replacen("http", "ws", 1));
+        let auth = format!("Bearer {}", self.token);
+        std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            let Ok(header) = auth.parse::<tokio_tungstenite::tungstenite::http::HeaderValue>()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                loop {
+                    let Ok(mut request) = url.as_str().into_client_request() else {
+                        return;
+                    };
+                    request
+                        .headers_mut()
+                        .insert("Authorization", header.clone());
+                    let connect = timeout(Duration::from_secs(5), connect_async(request));
+                    let result = tokio::select! {
+                        _ = sender.closed() => return,
+                        result = connect => result,
+                    };
+                    if let Ok(Ok((mut stream, _))) = result {
+                        loop {
+                            let frame = tokio::select! {
+                                _ = sender.closed() => return,
+                                frame = timeout(Duration::from_secs(21),stream.next()) => frame,
+                            };
+                            let Ok(Some(Ok(Message::Text(text)))) = frame else {
+                                break;
+                            };
+                            let Ok(inbox) = serde_json::from_str(&text) else {
+                                break;
+                            };
+                            sender.send_replace(Some(inbox));
+                        }
+                    }
+                    sender.send_replace(None);
+                    tokio::select! {
+                        _ = sender.closed() => return,
+                        _ = tokio::time::sleep(Duration::from_secs(5)) => {},
+                    }
+                }
+            });
+        });
+        receiver
     }
 
     pub async fn monitor(
@@ -377,7 +492,9 @@ impl Server {
         let response = fetch(request)
             .await
             .map_err(|error| format!("连不上服务器：{error}"))?;
-        if response.status() == 401 && let Some(expired) = self.expired {
+        if response.status() == 401
+            && let Some(expired) = self.expired
+        {
             let _ = expired.try_set(true);
         }
         Ok(response)

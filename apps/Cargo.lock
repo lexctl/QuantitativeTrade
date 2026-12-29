@@ -1681,6 +1681,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "env_logger",
+ "futures-util",
  "hc-ui",
  "log",
  "nsh-base",
@@ -1692,6 +1693,8 @@ dependencies = [
  "quant-core",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-tungstenite",
  "winresource",
 ]
 

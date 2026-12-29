@@ -3,6 +3,7 @@ use std::time::Duration;
 use hc_ui::{
     AMBER, FALL, INK, MINT, MUTED, RAISED, RISE, card, heading, muted, paint, secondary, segmented,
 };
+use nsh_base::input;
 use nsh_core::prelude::*;
 
 use super::Session;
@@ -17,6 +18,7 @@ pub struct State {
     revision: Signal<u64>,
     message: Signal<String>,
     offline: Signal<bool>,
+    pushing: Signal<bool>,
 }
 
 impl State {
@@ -27,6 +29,7 @@ impl State {
             revision: signal(0),
             message: signal(String::new()),
             offline: signal(false),
+            pushing: signal(false),
         }
     }
 
@@ -88,7 +91,13 @@ impl State {
                         let status = match self.monitor(key()) {
                             Some(item) => match (item.error, item.last_bar) {
                                 (Some(error), _) => error,
-                                (_, Some(time)) => format!("监控中 · 最新收盘 {time}"),
+                                (_, Some(time)) => {
+                                    let delay = item
+                                        .delay_seconds
+                                        .map(|seconds| format!(" · 确认用时 {seconds} 秒"))
+                                        .unwrap_or_default();
+                                    format!("监控中 · 最新收盘 {time}{delay}")
+                                }
                                 _ => "已开启，等待行情".to_owned(),
                             },
                             None => "选择周期开启提醒，保存新版后需重新开启".to_owned(),
@@ -106,20 +115,117 @@ impl State {
                         )
                     }),
                 )
-                .child(muted(
-                    "指标窗口按 K 线根数计算。只判断买入和卖出条件，独立于持仓和止盈止损。",
+                .child(muted(move || {
+                    if self.pushing.get() {
+                        "实时推送已连接"
+                    } else {
+                        "轮询接收提醒"
+                    }
+                }))
+                .child(muted("按已收盘的 K 线判断买卖点，独立于持仓和止盈止损。"))
+                .child(when(
+                    move || session.health.with(|health| health.alert_push),
+                    move || self.price_settings(session, key),
                 )),
         )
+    }
+
+    fn price_settings(
+        self,
+        session: Session,
+        key: impl Fn() -> Option<(i64, i64)> + Copy + 'static,
+    ) -> impl IntoElement {
+        let above = signal(true);
+        let target = signal(String::new());
+        let current = move || {
+            self.inbox.with(|inbox| {
+                inbox
+                    .price_watches
+                    .iter()
+                    .find(|item| Some((item.strategy_id, item.version)) == key())
+                    .cloned()
+            })
+        };
+        let change = move |enable: bool| {
+            let Some(strategy) = key() else { return };
+            let price = if enable {
+                let Some(price) = target
+                    .get()
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                else {
+                    self.message.set("请输入有效的正数价格".to_owned());
+                    return;
+                };
+                Some(price)
+            } else {
+                None
+            };
+            let direction = above.get();
+            self.change(session, async move {
+                session
+                    .server
+                    .get()
+                    .price_watch(strategy, direction, price)
+                    .await
+            });
+        };
+        view()
+            .gap_2()
+            .pt(px(12.0))
+            .child(heading("盘中价格预警"))
+            .child(muted(move || {
+                SharedString::from(match current() {
+                    Some(watch) => {
+                        let direction = if watch.above { "≥" } else { "≤" };
+                        let status = watch.error.unwrap_or_else(|| "已开启".to_owned());
+                        format!("{status} · 最新价 {direction} {} 元", watch.target)
+                    }
+                    None => "盘中约每 3 秒检查，达到条件提醒一次。".to_owned(),
+                })
+            }))
+            .child(segmented(
+                &["涨到或高于", "跌到或低于"],
+                move || usize::from(!above.get()),
+                move |index| above.set(index == 0),
+            ))
+            .child(hc_ui::field(
+                input()
+                    .test_id("target-price")
+                    .placeholder("目标价（元）")
+                    .value(move || target.get())
+                    .on_change(move |text: &str| target.set(text.to_owned())),
+            ))
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(hc_ui::primary("设置预警", self.busy, move || {
+                        change(true)
+                    }))
+                    .child(when(
+                        move || current().is_some(),
+                        move || secondary("关闭预警", self.busy, move || change(false)),
+                    )),
+            )
     }
 }
 
 pub(super) fn watch(session: Session) {
     let state = session.alerts;
     spawn(async move {
+        let server = session.server.get_untracked();
+        let mut push = session
+            .health
+            .get_untracked()
+            .alert_push
+            .then(|| server.subscribe());
         loop {
             let before = state.revision.get_untracked();
             if !state.busy.get_untracked() {
-                let result = session.server.get_untracked().inbox().await;
+                let result = server.inbox().await;
                 if before == state.revision.get_untracked() {
                     state.offline.set(result.is_err());
                     if let Ok(inbox) = result {
@@ -127,7 +233,31 @@ pub(super) fn watch(session: Session) {
                     }
                 }
             }
-            timer(Duration::from_secs(15)).await;
+            let Some(receiver) = push.as_mut() else {
+                timer(Duration::from_secs(3)).await;
+                continue;
+            };
+            loop {
+                tokio::select! {
+                    biased;
+                    result = receiver.changed() => {
+                        if result.is_err() {
+                            state.pushing.set(false);
+                            push = None;
+                            break;
+                        }
+                        let inbox = receiver.borrow_and_update().clone();
+                        state.pushing.set(inbox.is_some());
+                        if let Some(inbox) = inbox {
+                            state.offline.set(false);
+                            if !state.busy.get_untracked() {
+                                state.inbox.set(inbox);
+                            }
+                        } else { break; }
+                    }
+                    _ = timer(Duration::from_secs(3)), if !state.pushing.get_untracked() => break,
+                }
+            }
         }
     });
 }
@@ -164,10 +294,17 @@ pub(super) fn banner(session: Session) -> impl IntoElement {
             move |item, _| {
                 let alert = item.get_untracked();
                 let id = alert.id;
-                let (side, color) = if alert.side == "buy" {
-                    ("买点", RISE)
+                let (side, color) = match alert.side.as_str() {
+                    "buy" => ("买点", RISE),
+                    "sell" => ("卖点", FALL),
+                    "above" => ("到价上限", RISE),
+                    "below" => ("到价下限", FALL),
+                    _ => ("提醒", AMBER),
+                };
+                let period = if alert.minutes == 0 {
+                    String::new()
                 } else {
-                    ("卖点", FALL)
+                    format!("{}分 · ", alert.minutes)
                 };
                 view()
                     .bg(RAISED)
@@ -181,8 +318,8 @@ pub(super) fn banner(session: Session) -> impl IntoElement {
                             .gap_1()
                             .child(
                                 text(format!(
-                                    "{side} · {} · {}分 · {:.3}",
-                                    alert.symbol, alert.minutes, alert.price
+                                    "{side} · {} · {period}{:.3}",
+                                    alert.symbol, alert.price
                                 ))
                                 .text_color(color)
                                 .font_weight(FontWeight::BOLD),

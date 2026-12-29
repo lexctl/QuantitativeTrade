@@ -232,6 +232,7 @@ pub fn App() -> impl IntoElement {
                             .flex_1()
                             .gap(px(16.0))
                             .child(status_card(&st))
+                            .child(tick_card(&st))
                             .child(token_card(&st))
                             .child(log_card(&st)),
                     )
@@ -1222,6 +1223,80 @@ fn key_section(st: &State) -> impl IntoElement {
                 .child(when(stored, stored_row)),
         )
         .child(note_line(st.key_note))
+}
+
+fn tick_card(state: &State) -> impl IntoElement {
+    let state = state.clone();
+    let ticks = move || match state.status.get() {
+        Status::Running { info: Some(info) } => info.ticks,
+        _ => None,
+    };
+    let visible = ticks.clone();
+    when(
+        move || visible().is_some(),
+        move || {
+            let summary = ticks.clone();
+            let latest = ticks.clone();
+            let message = ticks.clone();
+            card(
+                view()
+                    .gap(px(4.0))
+                    .child(row(
+                        "秒级快照",
+                        move || {
+                            summary()
+                                .map(|status| {
+                                    let phase = if !status.trading {
+                                        "休市"
+                                    } else if status.targets == 0 {
+                                        "等待标的"
+                                    } else {
+                                        "采集中"
+                                    };
+                                    format!(
+                                        "{phase} · {} 个标的 · 今日 {} 条",
+                                        status.targets, status.rows_today
+                                    )
+                                })
+                                .unwrap_or_default()
+                        },
+                        INK,
+                    ))
+                    .child(row(
+                        "最新报价",
+                        move || {
+                            latest()
+                                .map(|status| {
+                                    let time = status
+                                        .last_quote
+                                        .as_deref()
+                                        .and_then(|value| value.get(11..))
+                                        .unwrap_or("—");
+                                    let delay = status
+                                        .delay_seconds
+                                        .map(|seconds| format!("{seconds} 秒"))
+                                        .unwrap_or_else(|| "—".to_owned());
+                                    format!(
+                                        "{time} · 延迟 {delay} · {:.1} MiB",
+                                        status.bytes as f64 / 1048576.0
+                                    )
+                                })
+                                .unwrap_or_default()
+                        },
+                        INK,
+                    ))
+                    .child(
+                        text(move || {
+                            message()
+                                .and_then(|status| status.archive_error.or(status.error))
+                                .unwrap_or_default()
+                        })
+                        .text_size(px(13.0))
+                        .text_color(paint(AMBER)),
+                    ),
+            )
+        },
+    )
 }
 
 fn token_card(st: &State) -> impl IntoElement {

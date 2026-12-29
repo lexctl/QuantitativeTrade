@@ -437,6 +437,47 @@ fn templates_can_start_a_strategy() {
 }
 
 #[test]
+fn configures_a_price_watch_and_displays_price_alerts_separately() {
+    let mut server = health();
+    server.2["minute_alerts"] = json!(true);
+    server.2["alert_push"] = json!(true);
+    let mut fixture = connect(vec![
+        server,
+        (
+            "GET /strategies",
+            200,
+            json!([{"id":4,"version":1,"spec":template::macd("sh510300"),"created_at":2}]),
+        ),
+        (
+            "GET /alerts",
+            200,
+            json!({"monitors":[],"alerts":[{"id":5,"name":"MACD","symbol":"sh510300","version":1,"minutes":0,"side":"below","price":4.123,"end_time":"2026-12-25 09:55:00"}]}),
+        ),
+        (
+            "POST /alerts/price",
+            200,
+            json!({"monitors":[],"alerts":[],"price_watches":[{"strategy_id":4,"version":1,"above":false,"target":3.8}]}),
+        ),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("到价下限 · sh510300 · 4.123").unwrap();
+    open_strategy_tab(app);
+    app.press("id:saved-4").unwrap();
+    app.wait_for("盘中价格预警").unwrap();
+    app.press("跌到或低于").unwrap();
+    app.type_text("id:target-price", "3.8").unwrap();
+    app.press("设置预警").unwrap();
+    app.wait_for("已开启 · 最新价 ≤ 3.8 元").unwrap();
+    assert!(
+        fixture
+            .network
+            .requests()
+            .iter()
+            .any(|request| body(request).contains("\"above\":false"))
+    );
+}
+
+#[test]
 fn minute_alerts_can_be_read_and_enabled_for_a_saved_version() {
     let mut server = health();
     server.2["minute_alerts"] = json!(true);

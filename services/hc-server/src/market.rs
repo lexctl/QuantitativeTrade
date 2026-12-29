@@ -86,6 +86,9 @@ pub struct Listing {
 /// The latest price of a share, an ETF or an index.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Quote {
+    pub bids: [Option<(f64, i64)>; 5],
+    pub asks: [Option<(f64, i64)>; 5],
+    pub time: Option<NaiveTime>,
     pub symbol: String,
     pub name: String,
     pub date: NaiveDate,
@@ -417,10 +420,29 @@ fn parse_quotes(text: &str) -> Result<Vec<Quote>, String> {
             } else {
                 (reported * 100.0).round() as i64
             };
+            let level = |index: usize| {
+                let price = number(index)?;
+                let quantity = number(index + 1)?;
+                (price > 0.0 && quantity > 0.0).then_some((price, quantity.round() as i64))
+            };
+            let amount = fields
+                .get(35)?
+                .split('/')
+                .nth(2)
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .or_else(|| number(37).map(|value| value * 1e4))?;
             Some(Quote {
+                bids: std::array::from_fn(|index| level(9 + 2 * index)),
+                asks: std::array::from_fn(|index| level(19 + 2 * index)),
                 symbol: symbol.to_owned(),
                 name: fields.get(1)?.to_string(),
                 date: NaiveDate::parse_from_str(fields.get(30)?.get(..8)?, "%Y%m%d").ok()?,
+                time: NaiveTime::parse_from_str(
+                    fields.get(30)?.get(8..).unwrap_or_default(),
+                    "%H%M%S",
+                )
+                .ok(),
                 price: number(3)?,
                 prev_close: number(4)?,
                 change_pct: number(32)?,
@@ -428,7 +450,7 @@ fn parse_quotes(text: &str) -> Result<Vec<Quote>, String> {
                 high: number(33)?,
                 low: number(34)?,
                 volume,
-                amount: number(37)? * 1e4,
+                amount,
                 turnover: ratio(38),
                 pe: ratio(39),
                 pb: ratio(46),
@@ -568,9 +590,14 @@ mod tests {
         assert_eq!((quote.price, quote.change_pct), (73.35, -1.81));
         assert_eq!((quote.high, quote.low), (74.98, 73.11));
         assert_eq!((quote.pe, quote.pb), (Some(21.14), Some(2.69)));
-        assert_eq!(quote.amount, 1_334_100_000.0);
+        assert_eq!(quote.amount, 1_334_103_897.0);
         assert_eq!(quote.volume, 18_095_700);
         assert_eq!(quote.date, date("2026-12-28"));
+        assert_eq!(quote.time.unwrap().to_string(), "16:14:27");
+        assert_eq!(quote.bids[0], Some((73.34, 30)));
+        assert_eq!(quote.asks[0], Some((73.35, 55)));
+        let fallback = line.replace("73.35/180957/1334103897", "");
+        assert_eq!(parse_quotes(&fallback).unwrap()[0].amount, 1_334_100_000.0);
         assert!(parse_quotes("v_sh600519=\"1~x~600519\";").is_err());
     }
 
@@ -588,7 +615,7 @@ mod tests {
         };
         assert_eq!(quote.symbol, "sh688981");
         assert_eq!(quote.volume, 36_941_817);
-        assert_eq!(quote.amount, 4_109_150_000.0);
+        assert_eq!(quote.amount, 4_109_153_015.0);
         assert_eq!((quote.pe, quote.pb), (Some(109.88), Some(5.43)));
         // A share that did not trade reports zero lots.
         let halted = star
