@@ -1,5 +1,7 @@
 //! Strategy drafting and close-of-market reviews.
 
+pub(crate) mod screener;
+
 use std::time::Duration;
 
 use hc_ai::{Message, Protocol};
@@ -23,9 +25,9 @@ pub struct Model {
 }
 
 /// What came of a request, with every raw reply for the record.
-pub struct Draft {
+pub struct Draft<T = StrategySpec> {
     pub replies: Vec<String>,
-    pub result: Result<StrategySpec, String>,
+    pub result: Result<T, String>,
 }
 
 impl Model {
@@ -127,15 +129,28 @@ next_session 给出一到两个具体可验证的下个交易日观察条件与�
         request: &str,
         current: Option<&StrategySpec>,
     ) -> Draft {
-        let instructions = instructions();
+        self.generate(
+            &instructions(),
+            question(symbol, request, current),
+            |reply| read(reply, symbol),
+        )
+        .await
+    }
+
+    async fn generate<T>(
+        &self,
+        instructions: &str,
+        question: String,
+        parse: impl Fn(&str) -> Answer<T>,
+    ) -> Draft<T> {
         let mut messages = vec![Message {
             role: "user",
-            content: question(symbol, request, current),
+            content: question,
         }];
         let mut replies = Vec::new();
         let mut problem = String::new();
         while replies.len() < MAX_ATTEMPTS {
-            let reply = match self.chat(&instructions, &messages).await {
+            let reply = match self.chat(instructions, &messages).await {
                 Ok(reply) => reply,
                 Err(error) => {
                     return Draft {
@@ -145,7 +160,7 @@ next_session 给出一到两个具体可验证的下个交易日观察条件与�
                 }
             };
             replies.push(reply.clone());
-            match read(&reply, symbol) {
+            match parse(&reply) {
                 Answer::Strategy(spec) => {
                     return Draft {
                         replies,
@@ -178,36 +193,42 @@ next_session 给出一到两个具体可验证的下个交易日观察条件与�
     }
 }
 
-enum Answer {
-    Strategy(Box<StrategySpec>),
+enum Answer<T> {
+    Strategy(Box<T>),
     Unsupported(String),
     Invalid(String),
 }
 
-fn read(reply: &str, symbol: &str) -> Answer {
+fn read_object<T>(reply: &str, parse: impl FnOnce(Map<String, Value>) -> Answer<T>) -> Answer<T> {
     // Reasoning models may think aloud first, and some wrap JSON in a fence.
     let reply = reply.rsplit("</think>").next().unwrap_or(reply);
     let json = match (reply.find('{'), reply.rfind('}')) {
         (Some(start), Some(end)) if start < end => &reply[start..=end],
         _ => return Answer::Invalid("没有找到 JSON 对象".to_owned()),
     };
-    let mut object: Map<String, Value> = match serde_json::from_str(json) {
+    let object: Map<String, Value> = match serde_json::from_str(json) {
         Ok(object) => object,
         Err(error) => return Answer::Invalid(format!("JSON 格式不正确：{error}")),
     };
     if let Some(reason) = object.get("unsupported").and_then(Value::as_str) {
         return Answer::Unsupported(reason.to_owned());
     }
-    // The user chose the symbol; the model has no say in it.
-    object.insert("symbol".to_owned(), symbol.into());
-    object.insert("version".to_owned(), strategy::VERSION.into());
-    match strategy::parse(&Value::Object(object).to_string()) {
-        Ok(spec) => Answer::Strategy(Box::new(spec)),
-        Err(errors) => {
-            let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
-            Answer::Invalid(lines.join("\n"))
+    parse(object)
+}
+
+fn read(reply: &str, symbol: &str) -> Answer<StrategySpec> {
+    read_object(reply, |mut object| {
+        // The user chose the symbol; the model has no say in it.
+        object.insert("symbol".to_owned(), symbol.into());
+        object.insert("version".to_owned(), strategy::VERSION.into());
+        match strategy::parse(&Value::Object(object).to_string()) {
+            Ok(spec) => Answer::Strategy(Box::new(spec)),
+            Err(errors) => {
+                let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();
+                Answer::Invalid(lines.join("\n"))
+            }
         }
-    }
+    })
 }
 
 fn question(symbol: &str, request: &str, current: Option<&StrategySpec>) -> String {

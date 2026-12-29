@@ -141,6 +141,86 @@ fn open(app: &mut Headless) {
 // --- Tests ---
 
 #[test]
+fn auction_sheet_displays_ranked_watchlist() {
+    let Fixture { mut app, .. } = connect(vec![
+        health(),
+        ("GET /screener/status", 200, status_json()),
+        ("POST /screener/query", 200, reply()),
+        (
+            "GET /screener/auction",
+            200,
+            json!({
+                "date":"2026-12-29","baseline":"2026-12-28","total":3,"filtered":2,
+                "rows":[{"symbol":"sh600000","name":"浦发银行","change_pct":1.0,"amount":1000000,"strength_pct":2.5}]
+            }),
+        ),
+    ]);
+    open(&mut app);
+    app.press("竞价排名").unwrap();
+    app.wait_for("1. 浦发银行").unwrap();
+    app.wait_for("强度 2.500%").unwrap();
+}
+
+#[test]
+fn ai_screen_is_previewed_saved_and_applied_explicitly() {
+    let mut draft = json!({
+        "id":7,"request":"筛选高成交额股票","as_of":"2026-12-28","status":"running",
+        "model":"test-model","saved":false
+    });
+    let running = draft.clone();
+    draft["status"] = json!("done");
+    draft["plan"] = json!({
+        "name":"高成交额股票","analysis":"按成交额排序","risk":"关注波动","matches":1,
+        "screen":{"kind":"stock","ranges":[{"metric":"amount","min":500000000}]}
+    });
+    let mut saved = draft.clone();
+    saved["saved"] = json!(true);
+    let Fixture {
+        mut app, network, ..
+    } = connect(vec![
+        health(),
+        ("GET /screener/status", 200, status_json()),
+        ("POST /screener/query", 200, reply()),
+        ("GET /screener/drafts", 200, json!([])),
+        (
+            "GET /screener/sentiment",
+            200,
+            json!({
+                "date":"2026-12-28", "time":"15:00:00", "previous":100.0, "latest":102.0,
+                "change_pct":2.0, "from_0930_pct":0.99, "from_high_pct":-2.86,
+                "sentiment":{"score":60,"level":"分化","delta_5m":0,"change_5m_pct":0,
+                "last_reversal":{"confirmed_at":"10:12:00","from_score":32,"to_score":56,"change_5m_pct":0.65},
+                "rules":{"day":5,"since_open":10,"momentum":20,"drawdown":5,"thresholds":[30,45,65,80]}}
+            }),
+        ),
+        ("POST /screener/drafts", 202, running),
+        ("GET /screener/drafts/7", 200, draft),
+        ("POST /screener/drafts/7", 200, saved),
+    ]);
+    open(&mut app);
+    app.wait_for("昨日涨停表现").unwrap();
+    app.wait_for("102.000  +2.00%").unwrap();
+    app.wait_for("短线情绪 60 分 · 分化").unwrap();
+    app.wait_for("最近反转 10:12 · 弱转强 · 32 → 56 分").unwrap();
+    app.press("AI 调整").unwrap();
+    app.wait_for("调整情绪指标").unwrap();
+    app.press("id:close-sheet").unwrap();
+    app.press("AI 选股").unwrap();
+    app.wait_for("id:screen-idea").unwrap();
+    app.type_text("id:screen-idea", "筛选高成交额股票").unwrap();
+    app.press("id:generate-screen").unwrap();
+    app.wait_for("风险 · 关注波动").unwrap();
+    assert_eq!(screens(&network).len(), 1);
+    app.press("保存策略").unwrap();
+    app.wait_for("已保存的选股策略").unwrap();
+    app.press("id:apply-screen").unwrap();
+    app.wait_for("id:chip-amount").unwrap();
+    let asked = screens(&network);
+    assert_eq!(asked[1]["kind"], "stock");
+    assert_eq!(asked[1]["ranges"][0]["min"], 5e8);
+}
+
+#[test]
 fn a_ready_made_screen_asks_for_its_rows() {
     let Fixture {
         mut app, network, ..

@@ -1,12 +1,55 @@
 use crate::strategy::*;
 
 pub fn all(symbol: &str) -> Vec<StrategySpec> {
-    vec![
+    let mut templates = vec![
         dual_ma(symbol),
         macd(symbol),
         breakout(symbol),
         rsi_reversion(symbol),
-    ]
+    ];
+    if !crate::symbol::is_etf(symbol) {
+        templates.push(reclaim(symbol));
+    }
+    templates
+}
+
+pub fn reclaim(symbol: &str) -> StrategySpec {
+    use Field::{Close, High, Open};
+    use Operator::{Ge, Gt, Lt};
+    let price = |field, offset, times| Operand::Field {
+        field,
+        offset,
+        times,
+    };
+    let close = || price(Close, 0, 1.0);
+    let ma = |name| indicator(IndicatorName::Ma, Some(name), 0);
+    strategy(
+        "强势反包",
+        symbol,
+        vec![
+            param("fast", 5.0, 2.0, 10.0),
+            param("middle", 10.0, 5.0, 20.0),
+            param("slow", 20.0, 10.0, 60.0),
+        ],
+        Condition::All {
+            of: vec![
+                compare(ma("fast"), Gt, ma("middle")),
+                compare(ma("middle"), Gt, ma("slow")),
+                compare(close(), Gt, ma("fast")),
+                Condition::Any {
+                    of: vec![
+                        compare(price(Close, 1, 1.0), Lt, price(Open, 1, 1.0)),
+                        compare(price(Open, 0, 1.0), Lt, price(Close, 1, 1.0)),
+                    ],
+                },
+                compare(close(), Gt, price(Open, 0, 1.0)),
+                compare(close(), Ge, price(Close, 1, 1.05)),
+                compare(close(), Gt, price(High, 1, 1.0)),
+                compare(close(), Ge, price(High, 0, 0.98)),
+            ],
+        },
+        compare(close(), Lt, ma("fast")),
+    )
 }
 
 pub fn dual_ma(symbol: &str) -> StrategySpec {

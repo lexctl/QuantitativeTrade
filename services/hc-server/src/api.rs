@@ -1,5 +1,7 @@
 mod alerts;
 mod briefing;
+mod screen_drafts;
+mod sentiment;
 mod ticks;
 
 use std::{
@@ -215,6 +217,13 @@ pub fn routes(services: Arc<Services>) -> Router {
         .route("/api/v1/strategies/{id}", delete(delete_strategy))
         .route("/api/v1/backtests", post(run_backtest))
         .route("/api/v1/screener/query", post(screen_query))
+        .route("/api/v1/screener/sentiment", get(sentiment))
+        .route("/api/v1/screener/sentiment/rules", get(sentiment::rules).post(sentiment::apply))
+        .route("/api/v1/screener/sentiment/edits", post(sentiment::start))
+        .route("/api/v1/screener/sentiment/edits/{id}", get(sentiment::edit))
+        .route("/api/v1/screener/auction", get(auction))
+        .route("/api/v1/screener/drafts", post(screen_drafts::start).get(screen_drafts::saved))
+        .route("/api/v1/screener/drafts/{id}", get(screen_drafts::get).post(screen_drafts::save))
         .route("/api/v1/screener/sync", post(start_sync))
         .route("/api/v1/screener/status", get(sync_status))
         .route("/api/v1/ai/drafts", post(start_draft))
@@ -511,10 +520,21 @@ async fn run_backtest(
 /// Rows of the newest screening day, filtered and sorted by the request.
 #[derive(Serialize)]
 struct ScreenReply {
+    fund_effect: Option<quant_core::screener::FundEffect>,
     as_of: NaiveDate,
     /// How many rows match, before the limit.
     total: usize,
     rows: Vec<ScreenRow>,
+}
+
+async fn auction(State(services): Shared) -> Reply<quant_core::screener::AuctionRanking> {
+    Ok(Json(services.store.auction_ranking(beijing(unix_now()).date())?))
+}
+
+async fn sentiment(State(services): Shared) -> Reply<quant_core::screener::LimitUpIndex> {
+    services.market.limit_up_index(services.store.sentiment_rules()?).await.map(Json).ok_or_else(|| {
+        ApiError(StatusCode::BAD_GATEWAY, "同花顺昨日涨停表现暂时不可用".into())
+    })
 }
 
 async fn screen_query(
@@ -528,9 +548,14 @@ async fn screen_query(
         let Some((date, _)) = store.latest_screen()? else {
             return Ok(None);
         };
-        let rows = store.screen_rows(date)?;
+        use quant_core::screener::Metric;
+        let mut rows = store.screen_rows(date)?;
+        if screen.sort==Metric::Reclaim || screen.ranges.iter().any(|range|range.metric==Metric::Reclaim) {
+            store.add_reclaims(date,&mut rows)?;
+        }
         let (total, top) = screen.run(&rows);
         Ok(Some(ScreenReply {
+            fund_effect:store.fund_effect(date,&rows)?,
             as_of: date,
             total,
             rows: top.into_iter().cloned().collect(),

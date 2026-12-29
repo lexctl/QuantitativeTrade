@@ -173,6 +173,7 @@ pub struct Report {
 /// The rows a screen matched, and the day they are from.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ScreenReply {
+    pub fund_effect: Option<quant_core::screener::FundEffect>,
     pub as_of: NaiveDate,
     pub total: usize,
     pub rows: Vec<ScreenRow>,

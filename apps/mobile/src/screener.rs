@@ -1,5 +1,9 @@
 //! 选股: screens the whole market by the latest day's figures.
 
+mod ai;
+mod auction;
+mod sentiment;
+
 use std::time::Duration;
 
 use hc_ui::{
@@ -8,7 +12,7 @@ use hc_ui::{
 };
 use nsh_base::{button, input};
 use nsh_core::prelude::*;
-use quant_core::screener::{Kind, Metric, Range, Screen, ScreenRow};
+use quant_core::screener::{Kind, LimitUpIndex, Metric, Range, Screen, ScreenRow};
 
 use crate::{
     home::Session,
@@ -35,7 +39,7 @@ struct Info {
     scale: f64,
 }
 
-const METRICS: [Info; 13] = [
+const METRICS: [Info; 14] = [
     Info {
         metric: Metric::Change,
         key: "change",
@@ -124,6 +128,13 @@ const METRICS: [Info; 13] = [
         metric: Metric::Drawdown,
         key: "drawdown",
         name: "距一年高点",
+        unit: "%",
+        scale: 1.0,
+    },
+    Info {
+        metric: Metric::Reclaim,
+        key: "reclaim",
+        name: "反包越昨高",
         unit: "%",
         scale: 1.0,
     },
@@ -219,7 +230,64 @@ fn etf_momentum() -> Screen {
     )
 }
 
-const PRESETS: [Preset; 5] = [
+fn trend_near_ma() -> Screen {
+    preset(
+        Kind::Stock,
+        &[
+            (Metric::Amount, Some(5e8), None),
+            (Metric::Return20, Some(5.0), Some(20.0)),
+            (Metric::Ma20Gap, Some(0.0), Some(3.0)),
+            (Metric::Ma60Gap, Some(5.0), None),
+            (Metric::Volatility20, None, Some(3.0)),
+            (Metric::Change, Some(-2.0), Some(1.0)),
+        ],
+        Metric::Return20,
+        false,
+    )
+}
+
+fn value_low_vol() -> Screen {
+    preset(
+        Kind::Stock,
+        &[
+            (Metric::Amount, Some(3e8), None),
+            (Metric::MarketCap, Some(100e8), None),
+            (Metric::Pe, Some(3.0), Some(20.0)),
+            (Metric::Pb, Some(0.3), Some(2.0)),
+            (Metric::Ma60Gap, Some(0.0), None),
+            (Metric::Volatility20, None, Some(1.5)),
+        ],
+        Metric::Volatility20,
+        true,
+    )
+}
+
+const PRESETS: [Preset; 8] = [
+    Preset {
+        id: "reclaim",
+        name: "强势反包",
+        note: "昨阴或低开，涨幅 ≥5%，收盘突破昨高",
+        screen: || {
+            preset(
+                Kind::Stock,
+                &[(Metric::Reclaim, Some(0.0), None)],
+                Metric::Reclaim,
+                false,
+            )
+        },
+    },
+    Preset {
+        id: "trend-near-ma",
+        name: "趋势贴线",
+        note: "20 日涨幅 5%–20%，高于 20 日线 0%–3%",
+        screen: trend_near_ma,
+    },
+    Preset {
+        id: "value-low-vol",
+        name: "低估低波",
+        note: "市盈率 3–20，20 日波动不超过 1.5%",
+        screen: value_low_vol,
+    },
     Preset {
         id: "surge",
         name: "放量上涨",
@@ -293,6 +361,9 @@ enum Sync {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sheet {
     None,
+    Ai,
+    Auction,
+    Sentiment,
     Condition,
     Sort,
 }
@@ -313,6 +384,9 @@ pub struct State {
     scroll: ElementRef,
     /// The screen the user built: conditions, kind and order.
     screen: Signal<Screen>,
+    ai: ai::Assistant,
+    sentiment: Signal<Option<LimitUpIndex>>,
+    editor: sentiment::Editor,
     answer: Signal<Answer>,
     query_task: Task,
     /// The sheet over the list, and what the editor holds.
@@ -332,6 +406,9 @@ impl State {
             started: signal(false),
             scroll: element_ref(),
             screen: signal(Screen::default()),
+            ai: ai::Assistant::new(),
+            sentiment: signal(None),
+            editor: sentiment::Editor::new(),
             answer: signal(Answer::Loading),
             query_task: Task::new(),
             sheet: signal(Sheet::None),
@@ -405,6 +482,13 @@ fn run(session: Session, state: State) {
 /// couple of seconds while one runs, and the rows again once it has
 /// finished. The task is the page's, so leaving the tab stops it.
 fn watch(session: Session, state: State) {
+    spawn(async move {
+        loop {
+            let index = session.server.get().get("/screener/sentiment").await.ok();
+            state.sentiment.set(index);
+            timer(Duration::from_secs(60)).await;
+        }
+    });
     spawn(async move {
         loop {
             let before = running(state);
@@ -495,7 +579,24 @@ fn list_page(session: Session, state: State, market: market::State) -> impl Into
             .pt_4()
             .pb_8()
             .gap_4()
-            .child(title("选股"))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(title("选股"))
+                    .child(hc_ui::secondary("竞价排名", state.idle, move || {
+                        state.sheet.set(Sheet::Auction)
+                    }))
+                    .child(when(
+                        move || !matches!(state.answer.get(), Answer::NoData),
+                        move || {
+                            hc_ui::secondary("AI 选股", state.idle, move || {
+                                ai::open(session, state)
+                            })
+                        },
+                    )),
+            )
             .child(
                 when(
                     move || matches!(state.answer.get(), Answer::NoData),
@@ -504,6 +605,8 @@ fn list_page(session: Session, state: State, market: market::State) -> impl Into
                 .otherwise(move || {
                     view()
                         .gap_4()
+                        .child(sentiment_card(state))
+                        .child(sentiment::funds(state))
                         .child(presets_card(session, state))
                         .child(conditions_card(session, state))
                         .child(results_card(session, state, market))
@@ -513,6 +616,74 @@ fn list_page(session: Session, state: State, market: market::State) -> impl Into
 }
 
 // --- Ready-made screens ---
+
+fn sentiment_card(state: State) -> impl IntoElement {
+    when(
+        move || state.sentiment.with(Option::is_some),
+        move || {
+            card(
+                view()
+                    .gap_2()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(heading("昨日涨停表现"))
+                            .child(
+                                text(move || {
+                                    state.sentiment.with(|item| {
+                                        item.as_ref()
+                                            .map(|index| {
+                                                format!(
+                                                    "{:.3}  {}",
+                                                    index.latest,
+                                                    format_percent(index.change_pct)
+                                                )
+                                            })
+                                            .unwrap_or_default()
+                                    })
+                                })
+                                .text_size(px(15.0))
+                                .tabular_nums()
+                                .text_color(move || {
+                                    paint(state.sentiment.with(|item| {
+                                        item.as_ref().map_or(MUTED, |index| trend(index.change_pct))
+                                    }))
+                                }),
+                            ),
+                    )
+                    .child(sentiment::score(state))
+                    .child(muted(move || {
+                        state.sentiment.with(|item| {
+                            item.as_ref()
+                                .map(|index| {
+                                    format!(
+                                        "较 09:30 {}  ·  距盘中高点 {}",
+                                        format_percent(index.from_0930_pct),
+                                        format_percent(index.from_high_pct)
+                                    )
+                                })
+                                .unwrap_or_default()
+                        })
+                    }))
+                    .child(muted(move || {
+                        state.sentiment.with(|item| {
+                            item.as_ref()
+                                .map(|index| {
+                                    format!(
+                                        "同花顺 883900  ·  {} {}",
+                                        index.date,
+                                        index.time.format("%H:%M")
+                                    )
+                                })
+                                .unwrap_or_default()
+                        })
+                    })),
+            )
+        },
+    )
+}
 
 fn presets_card(session: Session, state: State) -> impl IntoElement {
     let mut cards = view().flex_row().gap_2();
@@ -1090,6 +1261,18 @@ fn sheet_page(session: Session, state: State) -> impl IntoElement {
                         .gap_4()
                         .child(back_button(state))
                         .child(when(
+                            move || state.sheet.get() == Sheet::Sentiment,
+                            move || sentiment::sheet(session, state),
+                        ))
+                        .child(when(
+                            move || state.sheet.get() == Sheet::Auction,
+                            move || auction::sheet(session),
+                        ))
+                        .child(when(
+                            move || state.sheet.get() == Sheet::Ai,
+                            move || ai::sheet(session, state),
+                        ))
+                        .child(when(
                             move || state.sheet.get() == Sheet::Condition,
                             move || condition_sheet(session, state),
                         ))
@@ -1514,6 +1697,7 @@ fn format_value(metric: Metric, value: Option<f64>) -> String {
         | Metric::Ma60Gap
         | Metric::Return20
         | Metric::Return60
+        | Metric::Reclaim
         | Metric::Drawdown => format_percent(value),
     }
 }

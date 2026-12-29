@@ -1,6 +1,8 @@
 //! Free market data from Sina and symbol search from Tencent. None of it is an
 //! official API, so every reply is checked before it is kept.
 
+mod sentiment;
+
 use std::{collections::HashMap, time::Duration};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
@@ -27,6 +29,7 @@ const LIST_PAUSE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
 pub struct Urls {
+    pub sentiment: String,
     pub bars: String,
     pub factors: String,
     pub search: String,
@@ -38,6 +41,7 @@ impl Default for Urls {
     fn default() -> Self {
         Self {
             bars: "https://quotes.sina.cn".to_owned(),
+            sentiment: "https://d.10jqka.com.cn/v6/time/48_883900/last.js".to_owned(),
             factors: "https://finance.sina.com.cn".to_owned(),
             search: "https://smartbox.gtimg.cn".to_owned(),
             quotes: "https://qt.gtimg.cn".to_owned(),
@@ -113,6 +117,7 @@ pub struct Quote {
 
 #[derive(Clone)]
 pub struct Market {
+    sentiment: std::sync::Arc<sentiment::Cache>,
     client: Client,
     urls: Urls,
     pause: Duration,
@@ -132,6 +137,7 @@ impl Market {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             client,
+            sentiment: Default::default(),
             urls,
             pause,
         })

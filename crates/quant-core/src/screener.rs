@@ -6,11 +6,150 @@ use crate::indicator;
 
 const YEAR: usize = 250;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FundEffect {
+    pub count: usize,
+    pub rising_pct: f64,
+    pub above_vwap_amount_pct: f64,
+    pub weighted_gap_pct: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuctionRow {
+    pub symbol: String,
+    pub name: String,
+    pub change_pct: f64,
+    pub amount: f64,
+    pub strength_pct: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuctionRanking {
+    pub date: chrono::NaiveDate,
+    pub baseline: Option<chrono::NaiveDate>,
+    pub total: usize,
+    pub filtered: usize,
+    pub rows: Vec<AuctionRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LimitUpIndex {
+    pub date: chrono::NaiveDate,
+    pub time: chrono::NaiveTime,
+    pub previous: f64,
+    pub latest: f64,
+    pub change_pct: f64,
+    pub from_0930_pct: f64,
+    pub from_high_pct: f64,
+    #[serde(default)]
+    pub sentiment: Option<Sentiment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sentiment {
+    pub rules: SentimentRules,
+    pub score: u8,
+    pub level: String,
+    pub change_5m_pct: Option<f64>,
+    pub delta_5m: Option<i16>,
+    #[serde(default)]
+    pub last_reversal: Option<Reversal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reversal {
+    pub confirmed_at: chrono::NaiveTime,
+    pub from_score: u8,
+    pub to_score: u8,
+    pub change_5m_pct: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SentimentRules {
+    pub day: u8,
+    pub since_open: u8,
+    pub momentum: u8,
+    pub drawdown: u8,
+    pub thresholds: [u8; 4],
+}
+
+impl Default for SentimentRules {
+    fn default() -> Self {
+        Self {
+            day: 5,
+            since_open: 10,
+            momentum: 20,
+            drawdown: 5,
+            thresholds: [30, 45, 65, 80],
+        }
+    }
+}
+
+impl SentimentRules {
+    pub fn validate(&self) -> Result<(), String> {
+        let weights = [self.day, self.since_open, self.momentum, self.drawdown];
+        if weights.iter().any(|weight| *weight > 50) || weights == [0; 4] {
+            return Err("每项系数应在 0 到 50 之间，且不能全部为 0".into());
+        }
+        if self.thresholds[0] == 0
+            || self.thresholds[3] > 100
+            || self.thresholds.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err("四个分档起点须在 1 到 100 之间且严格递增".into());
+        }
+        Ok(())
+    }
+
+    pub fn evaluate(
+        self,
+        day: f64,
+        since_open: f64,
+        drawdown: f64,
+        change_5m_pct: Option<f64>,
+    ) -> Sentiment {
+        let score = 50.0
+            + (day * f64::from(self.day)).clamp(-20.0, 20.0)
+            + (since_open * f64::from(self.since_open)).clamp(-20.0, 20.0)
+            + (change_5m_pct.unwrap_or_default() * f64::from(self.momentum)).clamp(-10.0, 10.0)
+            + (drawdown * f64::from(self.drawdown)).clamp(-10.0, 0.0);
+        let score = score.round().clamp(0.0, 100.0) as u8;
+        let levels = ["冰点", "退潮", "分化", "强势", "高潮"];
+        let level = levels[self
+            .thresholds
+            .partition_point(|threshold| score >= *threshold)];
+        Sentiment {
+            rules: self,
+            score,
+            level: level.to_owned(),
+            change_5m_pct,
+            delta_5m: None,
+            last_reversal: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SentimentProposal {
+    pub rules: SentimentRules,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SentimentEdit {
+    pub id: i64,
+    pub current: SentimentRules,
+    pub proposal: Option<SentimentProposal>,
+    pub error: Option<String>,
+}
+
 /// What a security can be judged and sorted by. Changes and ratios of prices
 /// are in percent, amounts in yuan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    Reclaim,
     Change,
     Amount,
     Turnover,
@@ -32,6 +171,8 @@ pub enum Metric {
 /// What the price history says; `None` where it is too short.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Technicals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reclaim: Option<f64>,
     pub ma20_gap: Option<f64>,
     pub ma60_gap: Option<f64>,
     pub return20: Option<f64>,
@@ -54,6 +195,7 @@ impl Technicals {
         let change = |days| last(indicator::change(recent(days + 1), days)).map(|v| v * 100.0);
         let high = recent(YEAR).iter().copied().fold(close, f64::max);
         Self {
+            reclaim: None,
             ma20_gap: gap(20),
             ma60_gap: gap(60),
             return20: change(20),
@@ -86,6 +228,7 @@ impl ScreenRow {
     pub fn value(&self, metric: Metric) -> Option<f64> {
         let technicals = &self.technicals;
         match metric {
+            Metric::Reclaim => technicals.reclaim,
             Metric::Change => Some(self.change),
             Metric::Amount => Some(self.amount),
             Metric::Turnover => self.turnover,
@@ -144,6 +287,27 @@ pub struct Screen {
     pub min_days: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenPlan {
+    pub name: String,
+    pub analysis: String,
+    pub risk: String,
+    pub screen: Screen,
+    pub matches: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenDraft {
+    pub id: i64,
+    pub as_of: chrono::NaiveDate,
+    pub request: String,
+    pub model: String,
+    pub status: String,
+    pub plan: Option<ScreenPlan>,
+    pub error: Option<String>,
+    pub saved: bool,
+}
+
 impl Default for Screen {
     fn default() -> Self {
         Self {
@@ -160,7 +324,7 @@ impl Default for Screen {
 }
 
 impl Screen {
-    fn matches(&self, row: &ScreenRow) -> bool {
+    pub fn matches(&self, row: &ScreenRow) -> bool {
         let etf = crate::symbol::is_etf(&row.symbol);
         let kind = match self.kind {
             Kind::All => true,

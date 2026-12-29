@@ -99,6 +99,15 @@ $hcReport.metrics | Format-List
 | POST /screener/sync | 空请求体。202 返回同步状态，409 表示已有同步。首次调用会开启自动补数。 |
 | GET /screener/status | running、phase、done、total、failed、last_error、errors、as_of、rows、symbols、last_success。阶段按 universe、quotes、history 推进。as_of 是快照日，rows 是该日记录数，symbols 是标的总数。 |
 | POST /screener/query | 返回 as_of、total、rows。total 为截断前数量。支持下文的范围、排序和过滤选项。 |
+| POST /screener/drafts | 提交 request（1 至 2,000 字）和可选 current（当前筛选条件）。202 返回任务，使用管理端配置的模型和收盘指标分布。 |
+| GET /screener/drafts/{id} | 查看 status、as_of、model、plan、error、saved。plan 包含名称、分析、风险、当日命中数 matches 和可传给筛选接口的 screen。 |
+| POST /screener/drafts/{id} | 提交 {"saved":true} 保存已完成的选股策略，false 取消保存。 |
+| GET /screener/drafts | 列出已保存的选股策略。在「选股 → AI 选股」查看策略，点「按最新数据筛选」复用条件。 |
+| GET /screener/sentiment | 同花顺昨日涨停表现（883900）分时行情。涨跌幅、盘中变化和回撤分别相对昨收、09:30 点位和分时高点计算。选股 AI 仅使用与收盘快照同日的数据。 |
+| sentiment.last_reversal | 当日最近反转。连续两分钟各自与 5 分钟前比较，同向跨出弱势区（默认低于 45）或强势区（默认不低于 65），分数变化至少 15 分且同向涨跌至少 0.30%。按首次确认时间展示，午休和缺失分钟切断连续性。 |
+| GET、POST /screener/sentiment/rules | 读取当前情绪系数和分档。提交 current、next 应用修改，参数冲突返回 409。 |
+| POST /screener/sentiment/edits | 提交 request 生成情绪参数修改建议。用 GET /screener/sentiment/edits/{id} 读取 proposal 或 error。 |
+| GET /screener/auction | 北京时间当日自选竞价排名。服务端在 09:25 至 09:30 前采集开盘价和成交额。仅保留开盘涨跌幅大于 -3% 且小于 5% 的标的。强度为竞价成交额占最近一次此前收盘快照成交额的百分比，同分按竞价成交额降序。缺少竞价或基准数据时跳过，页面显示缺数据数量。 |
 | GET /templates?symbol=sh510300 | 返回模板数组，每项包括可读规则 rules 和完整策略 spec。 |
 | GET /strategies | 返回已保存策略列表。 |
 | DELETE /strategies/{id} | 从列表移除策略并停止分钟提醒，保留历史信号与复盘。成功返回策略 ID，已删除或不存在返回 404。 |

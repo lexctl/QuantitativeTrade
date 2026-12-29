@@ -1,5 +1,8 @@
 pub(crate) mod alerts;
 pub(crate) mod reviews;
+mod screen_drafts;
+mod sentiment;
+pub(crate) mod auction;
 pub(crate) mod briefing;
 
 use std::{
@@ -82,11 +85,24 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_review ON reviews(date) WHERE status='r
 CREATE TABLE IF NOT EXISTS watchlist (
     symbol TEXT PRIMARY KEY, position INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS auction_quotes (
+    date TEXT NOT NULL, symbol TEXT NOT NULL, time TEXT NOT NULL,
+    name TEXT NOT NULL, change_pct REAL NOT NULL, amount REAL NOT NULL,
+    baseline TEXT, previous_amount REAL, PRIMARY KEY(date, symbol)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS ai_runs (
     id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, request TEXT NOT NULL,
     current TEXT, model TEXT NOT NULL, status TEXT NOT NULL,
     replies TEXT, spec TEXT, error TEXT,
     created_at INTEGER NOT NULL, finished_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS screen_drafts (
+    id INTEGER PRIMARY KEY, as_of TEXT NOT NULL, request TEXT NOT NULL,
+    model TEXT NOT NULL, status TEXT NOT NULL, plan TEXT, error TEXT,
+    saved INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sentiment_edits (
+    id INTEGER PRIMARY KEY, current TEXT NOT NULL, proposal TEXT, error TEXT
 );
 ";
 
@@ -135,6 +151,11 @@ impl Store {
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(briefing::SCHEMA)?;
+        connection.execute("UPDATE sentiment_edits SET error='服务重启，请重试' WHERE proposal IS NULL AND error IS NULL", [])?;
+        connection.execute(
+            "UPDATE screen_drafts SET status='failed', error='服务重启，请重试' WHERE status='running'",
+            [],
+        )?;
         if !connection.column_exists(None, "monitors", "delay_seconds")? {
             connection.execute_batch("ALTER TABLE monitors ADD COLUMN delay_seconds INTEGER")?;
         }
@@ -371,6 +392,25 @@ impl Store {
             }
         }
         tx.commit()
+    }
+
+    pub(crate) fn add_reclaims(&self,date:NaiveDate,rows:&mut [ScreenRow])->Result<()> {
+        use quant_core::{adjust::adjustments,series::Series,strategy::Evaluator,symbol::is_etf,template};
+        for row in rows.iter_mut().filter(|row|row.change >= 4.99 && !is_etf(&row.symbol)) {
+            let Some(history)=self.history(&row.symbol)? else {continue};
+            let end=history.bars.partition_point(|bar|bar.date<=date);
+            let bars=&history.bars[end.saturating_sub(20)..end];
+            if bars.len()<20 || bars.last().is_none_or(|bar|bar.date!=date) {continue;}
+            let Ok(factors)=adjustments(bars,&history.factors) else {continue};
+            let series=Series::new(bars,&factors);
+            let spec=template::reclaim(&row.symbol);
+            let evaluator=Evaluator::new(&spec,&series).expect("valid reclaim template");
+            let today=series.len()-1;
+            if evaluator.eval(&spec.entry,today)==Some(true) {
+                row.technicals.reclaim=Some((series.close[today]/series.high[today-1]-1.0)*100.0);
+            }
+        }
+        Ok(())
     }
 
     pub fn screen_rows(&self, date: NaiveDate) -> Result<Vec<ScreenRow>> {

@@ -116,6 +116,11 @@ pub(super) fn start(weak: Weak<Services>) {
                 break;
             };
             let now = beijing(unix_now());
+            if crate::store::auction::window(now)
+                && let Err(error) = scan_auction(&services, now.date()).await
+            {
+                eprintln!("auction: {error}");
+            }
             if trading(now)
                 && let Err(error) = scan_prices(&services).await
             {
@@ -151,6 +156,16 @@ pub(super) fn start(weak: Weak<Services>) {
 pub(super) fn trading(now: NaiveDateTime) -> bool {
     now.weekday().number_from_monday() <= 5
         && matches!(now.hour()*60+now.minute(),570..=690 | 780..=900)
+}
+
+async fn scan_auction(services: &Services, date: NaiveDate) -> rusqlite::Result<()> {
+    let symbols = services.store.watchlist()?;
+    for batch in symbols.chunks(MAX_SYMBOLS) {
+        if let Ok(Ok(quotes)) = tokio::time::timeout(Duration::from_secs(4), services.market.quotes(batch)).await {
+            services.store.record_auction(date, &quotes)?;
+        }
+    }
+    Ok(())
 }
 
 async fn scan_prices(services: &Services) -> rusqlite::Result<()> {

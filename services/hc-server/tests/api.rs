@@ -153,11 +153,15 @@ impl Fixture {
             .route("/s3/", get(move || async move { search }))
             .route("/{quotes}", get(quote_lines))
             .route("/v1/chat/completions", post(chat))
+            .route("/sentiment", get(|| async {
+                r#"quotebridge_v6_time_48_883900_last({"48_883900":{"name":"昨日涨停表现","pre":"100","date":"20261229","data":"0930,101,0;1010,105,0;1500,102,0"}})"#
+            }))
             .with_state(upstream.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let market = Market::new(Urls {
+            sentiment: format!("{url}/sentiment"),
             bars: url.clone(),
             factors: url.clone(),
             search: url.clone(),
@@ -228,6 +232,102 @@ impl Fixture {
 
 fn dual_ma() -> Value {
     serde_json::to_value(template::dual_ma("sh510300")).unwrap()
+}
+
+#[tokio::test]
+async fn sentiment_changes_are_previewed_before_applying() {
+    let next =
+        json!({"day":5,"since_open":10,"momentum":20,"drawdown":8,"thresholds":[30,45,70,80]});
+    let fixture = Fixture::new(&[json!({"rules":next,"reason":"提高回撤扣分"}).to_string()]).await;
+    let rules = "/api/v1/screener/sentiment/rules";
+    let edits = "/api/v1/screener/sentiment/edits";
+    let (_, current) = fixture.get(rules).await;
+    let (status, task) = fixture
+        .post(edits, json!({"request":"回撤系数改为8，强势起点70"}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let job = format!("{edits}/{}", task["id"]);
+    let edit = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, edit) = fixture.get(&job).await;
+            if !edit["proposal"].is_null() || !edit["error"].is_null() {
+                break edit;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(edit["proposal"]["rules"], next);
+    assert_eq!(fixture.get(rules).await.1, current);
+    let update = json!({"current":current,"next":next});
+    assert_eq!(fixture.post(rules, update).await.1, next);
+    assert_eq!(fixture.get(rules).await.1, next);
+    assert_eq!(
+        fixture
+            .post(rules, json!({"current":current,"next":current}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn screen_drafts_correct_bad_ranges_and_count_on_the_snapshot() {
+    let mut proposal = json!({
+        "name":"动量","analysis":"关注流动性","risk":"短期波动","kind":"stock",
+        "ranges":[{"metric":"amount","min":500000000}],"sort":"amount","ascending":false
+    });
+    let valid = proposal.to_string();
+    proposal["ranges"][0]["max"] = json!(1);
+    let fixture =
+        Fixture::new(&[proposal.to_string(), format!("<think>{{}}</think>{valid}")]).await;
+    let path = "/api/v1/screener/drafts";
+    let input = json!({"request":"成交额至少5亿"});
+    assert_eq!(
+        fixture.post(path, input.clone()).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let rows = [("sh600000", 5e8), ("sh600001", 1e8), ("sh510300", 1e9)].map(|(symbol, amount)| {
+        serde_json::from_value(
+            json!({"symbol":symbol,"name":"测试","amount":amount,"days":100,"price":10,"change":1}),
+        )
+        .unwrap()
+    });
+    fixture
+        .store
+        .publish_screen("2026-12-29".parse().unwrap(), &rows)
+        .unwrap();
+    let (status, task) = fixture.post(path, input).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let job = format!("{path}/{}", task["id"]);
+    let draft = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, draft) = fixture.get(&job).await;
+            if draft["status"] != "running" {
+                break draft;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(draft["plan"]["matches"], 1, "{draft}");
+    assert_eq!(draft["plan"]["screen"]["include_risky"], false);
+    assert_eq!(fixture.get(path).await.1, json!([]));
+    fixture.post(&job, json!({"saved":true})).await;
+    assert_eq!(fixture.get(path).await.1[0]["plan"], draft["plan"]);
+    fixture.post(&job, json!({"saved":false})).await;
+    assert_eq!(fixture.get(path).await.1, json!([]));
+    let prompts = fixture.upstream.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    let stats: Value =
+        serde_json::from_str(prompts[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(stats["stock"]["count"], 2);
+    assert_eq!(stats["etf"]["count"], 1);
+    assert_eq!(stats["ths_883900"]["change_pct"], 2.0);
+    assert_eq!(stats["ths_883900"]["from_0930_pct"], 0.99);
+    assert_eq!(stats["ths_883900"]["from_high_pct"], -2.86);
 }
 
 #[tokio::test]
@@ -366,6 +466,14 @@ async fn finds_instruments_and_templates() {
     );
     let (_, templates) = fixture.get("/api/v1/templates?symbol=sh510300").await;
     assert_eq!(templates.as_array().unwrap().len(), 4);
+    let (_, stocks) = fixture.get("/api/v1/templates?symbol=sh603926").await;
+    assert!(
+        stocks
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["spec"]["name"] == "强势反包")
+    );
     let (status, _) = fixture.get("/api/v1/templates?symbol=510300").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
@@ -797,6 +905,7 @@ impl SyncFixture {
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let market = Market::with_pause(
             Urls {
+                sentiment: format!("{url}/sentiment"),
                 bars: url.clone(),
                 factors: url.clone(),
                 search: url.clone(),
