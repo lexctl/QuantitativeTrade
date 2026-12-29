@@ -20,6 +20,8 @@ pub struct Server {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Health {
+    #[serde(default)]
+    pub briefing: bool,
     pub ticks: Option<TickStatus>,
     #[serde(default)]
     pub alert_push: bool,
@@ -471,12 +473,12 @@ impl Server {
         self.get("/screener/status").await
     }
 
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
         self.send(HttpRequest::new("GET", format!("{}{path}", self.base)))
             .await
     }
 
-    async fn post<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, String> {
+    pub(crate) async fn post<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, String> {
         let request = HttpRequest::post(format!("{}{path}", self.base), body.to_string())
             .header("Content-Type", "application/json");
         self.send(request).await

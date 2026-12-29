@@ -5,6 +5,53 @@ use common::{connect, health};
 use serde_json::json;
 
 #[test]
+fn switches_between_watchlist_financials_and_daily() {
+    let mut online = health();
+    online.2["briefing"] = json!(true);
+    let data = |title: &str| {
+        json!({"more":false,"status":"已同步","items":[{
+            "id":1,"title":title,"body":"分析","published":"2026-12-28","symbol":"bj920001","important":true,"url":""
+        }]})
+    };
+    let mut fixture = connect(vec![
+        online,
+        ("GET /reviews", 200, json!({"snapshot":null,"history":[]})),
+        (
+            "GET /briefing?kind=alerts",
+            200,
+            json!({"status":"","items":[],"more":false}),
+        ),
+        (
+            "GET /briefing?kind=watch&term=&offset=0",
+            200,
+            data("自选测试公告"),
+        ),
+        (
+            "GET /briefing?kind=financial&term=&offset=0",
+            200,
+            data("测试三季报"),
+        ),
+        (
+            "GET /briefing?kind=daily&term=&offset=0",
+            200,
+            data("测试晚报"),
+        ),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("id:tab-review").unwrap();
+    app.press("id:tab-review").unwrap();
+    for (tab, expected) in [
+        ("公告", "自选测试公告"),
+        ("财报", "测试三季报"),
+        ("晚报", "测试晚报"),
+    ] {
+        app.wait_for(tab).unwrap();
+        app.press(tab).unwrap();
+        app.wait_for(expected).unwrap();
+    }
+}
+
+#[test]
 fn review_uses_the_preview_date_and_can_be_reopened() {
     let snapshot = json!({
         "date":"2026-12-28", "stocks":{"up":2,"down":4,"flat":1,"amount_yi":55.0},

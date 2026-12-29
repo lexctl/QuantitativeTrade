@@ -1,5 +1,6 @@
 pub(crate) mod alerts;
 pub(crate) mod reviews;
+pub(crate) mod briefing;
 
 use std::{
     path::Path,
@@ -133,6 +134,7 @@ impl Store {
         // Safe with WAL, and saves a disk flush for each of 7000 histories.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.execute_batch(SCHEMA)?;
+        connection.execute_batch(briefing::SCHEMA)?;
         if !connection.column_exists(None, "monitors", "delay_seconds")? {
             connection.execute_batch("ALTER TABLE monitors ADD COLUMN delay_seconds INTEGER")?;
         }

@@ -8,6 +8,7 @@ use nsh_core::prelude::*;
 use quant_core::review::{Analysis, Breadth, Review, ReviewInfo, ReviewPage, Snapshot};
 
 use crate::home::Session;
+pub(crate) mod briefing;
 
 #[derive(Clone, Copy)]
 struct State {
@@ -86,6 +87,30 @@ impl State {
 }
 
 pub fn page(session: Session) -> impl IntoElement {
+    if !session.health.get_untracked().briefing {
+        return original(session).into_element();
+    }
+    let tab = signal(0usize);
+    view()
+        .flex_1()
+        .child(view().px_4().child(hc_ui::segmented(
+            &["复盘", "公告", "财报", "重点", "晚报"],
+            move || tab.get(),
+            move |index| tab.set(index),
+        )))
+        .child(
+            when(move || tab.get() == 0, move || original(session)).otherwise(move || {
+                each(
+                    move || vec![tab.get()],
+                    |index| *index,
+                    move |index, _| briefing::page(session, index.get_untracked()),
+                )
+            }),
+        )
+        .into_element()
+}
+
+fn original(session: Session) -> impl IntoElement {
     let state = State {
         session,
         data: signal(ReviewPage::default()),

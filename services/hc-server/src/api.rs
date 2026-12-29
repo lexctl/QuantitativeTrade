@@ -1,4 +1,5 @@
 mod alerts;
+mod briefing;
 mod ticks;
 
 use std::{
@@ -187,10 +188,14 @@ impl From<rusqlite::Error> for ApiError {
 
 pub fn routes(services: Arc<Services>) -> Router {
     if let Some(recorder) = &services.ticks {
+        briefing::start(services.store.clone());
         ticks::start_archive(Arc::downgrade(recorder));
     }
     alerts::start(Arc::downgrade(&services));
     Router::new()
+        .route("/api/v1/briefing", get(briefing::list))
+        .route("/api/v1/briefing/{id}/ack", post(briefing::ack))
+        .route("/api/v1/briefing/daily",post(briefing::generate))
         .route("/api/v1/alerts", get(alerts::list).post(alerts::configure))
         .route("/api/v1/alerts/ws", get(alerts::subscribe))
         .route("/api/v1/alerts/price", post(alerts::price))
@@ -220,6 +225,7 @@ pub fn routes(services: Arc<Services>) -> Router {
 
 #[derive(Serialize)]
 struct Health {
+    briefing: bool,
     ticks: Option<ticks::Status>,
     minute_alerts: bool,
     alert_push: bool,
@@ -232,6 +238,7 @@ struct Health {
 
 async fn health(State(services): Shared) -> Json<Health> {
     Json(Health {
+        briefing: services.ticks.is_some(),
         ticks: services
             .ticks
             .as_ref()

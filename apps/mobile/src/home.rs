@@ -79,6 +79,7 @@ pub fn home(server: Server, health: Health, login: crate::Login) -> impl IntoEle
     view()
         .flex_1()
         .child(alerts::banner(session))
+        .child(when(move || session.health.with(|health|health.briefing), move || review::briefing::banner(session)))
         .child(
             view()
                 .flex_1()
