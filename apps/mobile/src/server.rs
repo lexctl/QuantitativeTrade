@@ -96,6 +96,10 @@ pub struct Instrument {
 /// The latest price of a share, an ETF or an index.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Quote {
+    #[serde(default)]
+    pub bids: [Option<(f64, i64)>; 5],
+    #[serde(default)]
+    pub asks: [Option<(f64, i64)>; 5],
     pub symbol: String,
     pub name: String,
     pub date: NaiveDate,

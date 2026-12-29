@@ -23,6 +23,8 @@ use crate::{
 };
 
 mod research;
+mod analysis_scope;
+mod analysis_prompt;
 
 /// How often the running server is checked, and how often while a start is
 /// settling.
@@ -233,10 +235,11 @@ pub fn App() -> impl IntoElement {
                             .gap(px(16.0))
                             .child(status_card(&st))
                             .child(tick_card(&st))
+                            .child(analysis_scope::panel(&st))
                             .child(token_card(&st))
                             .child(log_card(&st)),
                     )
-                    .child(view().w(px(420.0)).child(config_card(&st)))
+                    .child(view().w(px(420.0)).gap(px(16.0)).child(config_card(&st)).child(analysis_prompt::panel(&st)))
             }
         });
         view()

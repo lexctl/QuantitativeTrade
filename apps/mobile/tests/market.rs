@@ -219,6 +219,45 @@ fn opens_a_detail_and_goes_back_to_the_list() {
 }
 
 #[test]
+fn intraday_and_five_levels_use_the_selected_security() {
+    let mut quote = etf_quote();
+    quote["bids"] = json!([[4.181, 456], null, null, null, [4.177, 789]]);
+    quote["asks"] = json!([[4.183, 123], null, null, null, [4.187, 987]]);
+    let mut minutes = chart(false);
+    minutes["dates"] = json!([
+        "2026-12-25",
+        "2026-12-28",
+        "2026-12-28",
+        "2026-12-28",
+        "2026-12-28"
+    ]);
+    minutes["times"] = json!(["15:00:00", "09:31:00", "09:32:00", "09:33:00", "09:34:00"]);
+    let mut fixture = connect(vec![
+        health(),
+        ("GET /watchlist", 200, json!(["sh510300"])),
+        ("GET /quotes?symbols=sh510300", 200, json!([quote])),
+        (INDICES_ROUTE, 200, indices()),
+        ("GET /charts/sh510300?adjusted=true", 200, chart(false)),
+        (
+            "GET /charts/sh510300?adjusted=false&minutes=1",
+            200,
+            minutes,
+        ),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("id:row-sh510300").unwrap();
+    app.press("id:row-sh510300").unwrap();
+    app.wait_for("五档盘口").unwrap();
+    for label in ["买一", "4.181", "卖五", "4.187", "987", "—"] {
+        assert!(app.screen().shows(label), "{label}");
+    }
+    app.press("分时").unwrap();
+    app.wait_for("id:intraday-chart").unwrap();
+    app.press("日K线").unwrap();
+    app.wait_for("3月").unwrap();
+}
+
+#[test]
 fn replays_earlier_snapshots() {
     let mut online = health();
     online.2["ticks"] = json!({"trading": true});

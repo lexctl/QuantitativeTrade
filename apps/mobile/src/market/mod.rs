@@ -316,7 +316,11 @@ fn request_chart(session: Session, state: State) {
             let adjusted = state.adjusted.get_untracked();
             let period = state.period.get_untracked();
             let result = server
-                .chart(&symbol, adjusted, chart::MINUTES[period])
+                .chart(
+                    &symbol,
+                    adjusted && period != chart::INTRADAY,
+                    chart::MINUTES[period],
+                )
                 .await;
             let Some(current) = state.detail.get_untracked() else {
                 return Ok(String::new());
@@ -947,8 +951,9 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
                     .child(view().flex_row().items_center().child(back_button(state)))
                     .child(quote_card(session, state, &instrument))
                     .child(chart_card(session, state))
+                    .child(order_book(state))
                     .child(when(
-                        move || session.health.with(|health|health.ticks.is_some()),
+                        move || session.health.with(|health| health.ticks.is_some()),
                         move || replay::panel(session, state),
                     )),
             ),
@@ -985,6 +990,103 @@ fn back_button(state: State) -> impl IntoElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(MINT),
         )
+}
+
+fn order_book(state: State) -> impl IntoElement {
+    let columns = [true, false].map(|buy| {
+        let labels = if buy {
+            ["买一", "买二", "买三", "买四", "买五"]
+        } else {
+            ["卖一", "卖二", "卖三", "卖四", "卖五"]
+        };
+        let rows = labels
+            .into_iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let level = move || {
+                    state.quote.with(|part| {
+                        let Part::Ready(quote) = part else {
+                            return None;
+                        };
+                        let (price, size) = if buy {
+                            quote.bids[index]
+                        } else {
+                            quote.asks[index]
+                        }?;
+                        Some((
+                            format_price(&quote.symbol, price),
+                            size,
+                            trend(price - quote.prev_close),
+                        ))
+                    })
+                };
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(text(label).text_size(px(12.0)).text_color(MUTED))
+                    .child(
+                        text(move || level().map(|entry| entry.0).unwrap_or_else(|| "—".into()))
+                            .tabular_nums()
+                            .text_size(px(13.0))
+                            .text_color(move || paint(level().map_or(MUTED, |entry| entry.2))),
+                    )
+                    .child(
+                        text(move || {
+                            level()
+                                .map(|entry| entry.1.to_string())
+                                .unwrap_or_else(|| "—".into())
+                        })
+                        .tabular_nums()
+                        .text_size(px(12.0))
+                        .text_color(INK),
+                    )
+            })
+            .collect::<Vec<_>>();
+        view().flex_1().gap(px(7.0)).child(rows)
+    });
+    card(
+        view()
+            .gap(px(9.0))
+            .child(
+                view()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(heading("五档盘口"))
+                    .child(
+                        text(move || {
+                            state.quote.with(|part| match part {
+                                Part::Ready(_) if state.quote_stale.get() => {
+                                    "报价暂未更新".to_owned()
+                                }
+                                Part::Ready(quote)
+                                    if quote
+                                        .bids
+                                        .iter()
+                                        .chain(&quote.asks)
+                                        .all(Option::is_none) =>
+                                {
+                                    "暂无挂单数据".to_owned()
+                                }
+                                Part::Ready(quote) => quote.time.map_or_else(
+                                    || quote.date.to_string(),
+                                    |time| time.to_string(),
+                                ),
+                                _ => "暂无报价".to_owned(),
+                            })
+                        })
+                        .text_size(px(12.0))
+                        .text_color(MUTED),
+                    ),
+            )
+            .child(view().flex_row().gap(px(14.0)).child(Vec::from(columns)))
+            .child(
+                text("价格 / 挂单量（行情源单位）")
+                    .text_size(px(11.0))
+                    .text_color(MUTED),
+            ),
+    )
 }
 
 fn quote_card(session: Session, state: State, instrument: &Instrument) -> impl IntoElement {

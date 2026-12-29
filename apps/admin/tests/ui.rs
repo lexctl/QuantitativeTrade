@@ -713,6 +713,34 @@ fn saves_and_tests_anthropic_messages() {
 }
 
 #[test]
+fn prompt_suggestions_require_acceptance_and_save() {
+    let mut fx = Fixture::start("prompt", |dir, _, _, ai| {
+        write_config(dir, PORT, AI_URL, AI_MODEL, "");
+        write_token(dir, TOKEN);
+        let reply = json!({ "prompt": "优先分析现金流" }).to_string();
+        ai.replies(200, json!({"choices":[{"message":{"content":reply}}]}));
+    });
+    fx.wait_for("已停止");
+    fx.app.press("Chat Completions").unwrap();
+    let path = fx.dir.join("data/analysis-prompt.txt");
+    set_text(&mut fx.app, "analysis-prompt", "原始分析要求");
+    fx.app.press("保存提示词").unwrap();
+    set_text(&mut fx.app, "prompt-request", "关注现金流");
+    fx.app.press("AI 帮我修改").unwrap();
+    fx.wait_for("采用建议");
+    fx.app.press("采用建议").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "原始分析要求");
+    fx.app.press("保存提示词").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "优先分析现金流");
+    fx.app.press("恢复默认").unwrap();
+    fx.app.press("保存提示词").unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        include_str!("../src/ui/analysis-default.txt").trim()
+    );
+}
+
+#[test]
 fn tests_the_ai_connection() {
     let mut fx = Fixture::start("ai", |dir, _, _, ai| {
         write_config(dir, PORT, AI_URL, AI_MODEL, "sk-ai-secret-1234");
