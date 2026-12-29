@@ -11,3 +11,4 @@ pub mod series;
 pub mod strategy;
 pub mod symbol;
 pub mod template;
+pub mod watch;

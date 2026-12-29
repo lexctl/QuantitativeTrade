@@ -235,6 +235,24 @@ fn dual_ma() -> Value {
 }
 
 #[tokio::test]
+async fn watch_groups_are_atomic_and_legacy_removal_prunes_members() {
+    let fixture = Fixture::new(&[]).await;
+    let path="/api/v1/watchlist/groups";
+    let edit=|body|fixture.post(path,body);
+    assert_eq!(edit(json!({"action":"create","name":"候选"})).await.0,StatusCode::OK);
+    let add=json!({"action":"add","symbols":["sh600000","sh600000","sz000001"],"group":"候选"});
+    let first=edit(add.clone()).await.1;
+    assert_eq!(edit(add).await.1,first);
+    assert_eq!(first["symbols"],json!(["sh600000","sz000001"]));
+    assert_eq!(edit(json!({"action":"add","symbols":["sh600001"],"group":"失效"})).await.0,StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(fixture.get(path).await.1,first);
+    edit(json!({"action":"rename","name":"候选","next":"持仓"})).await;
+    fixture.store.set_watchlist(&["sh600000".into()]).unwrap();
+    assert_eq!(fixture.get(path).await.1["groups"]["持仓"],json!(["sh600000"]));
+    assert_eq!(edit(json!({"action":"delete","name":"持仓"})).await.1,json!({"symbols":["sh600000"],"groups":{}}));
+}
+
+#[tokio::test]
 async fn sentiment_changes_are_previewed_before_applying() {
     let next =
         json!({"day":5,"since_open":10,"momentum":20,"drawdown":8,"thresholds":[30,45,70,80]});

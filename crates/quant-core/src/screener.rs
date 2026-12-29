@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::indicator;
 
+pub mod auction_reversal;
+
 const YEAR: usize = 250;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +56,10 @@ pub struct Sentiment {
     pub delta_5m: Option<i16>,
     #[serde(default)]
     pub last_reversal: Option<Reversal>,
+    #[serde(default)]
+    pub reversals: Vec<Reversal>,
+    #[serde(default)]
+    pub curve: Vec<(chrono::NaiveTime, u8)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,6 +131,8 @@ impl SentimentRules {
             change_5m_pct,
             delta_5m: None,
             last_reversal: None,
+            reversals: Vec::new(),
+            curve: Vec::new(),
         }
     }
 }
@@ -150,6 +158,8 @@ pub struct SentimentEdit {
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
     Reclaim,
+    WeakReclaim,
+    DeepReversal,
     Change,
     Amount,
     Turnover,
@@ -173,6 +183,10 @@ pub enum Metric {
 pub struct Technicals {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reclaim: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weak_reclaim: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deep_reversal: Option<f64>,
     pub ma20_gap: Option<f64>,
     pub ma60_gap: Option<f64>,
     pub return20: Option<f64>,
@@ -196,6 +210,8 @@ impl Technicals {
         let high = recent(YEAR).iter().copied().fold(close, f64::max);
         Self {
             reclaim: None,
+            weak_reclaim: None,
+            deep_reversal: None,
             ma20_gap: gap(20),
             ma60_gap: gap(60),
             return20: change(20),
@@ -225,10 +241,64 @@ pub struct ScreenRow {
 }
 
 impl ScreenRow {
+    pub fn deep_reversal(&self, series: &crate::series::Series) -> Option<f64> {
+        let main_board = self.symbol.starts_with("sh60") || self.symbol.starts_with("sz00");
+        if !main_board || series.len() < 2 || self.change < 3.0 {
+            return None;
+        }
+        let today = series.len() - 1;
+        let yesterday = today - 1;
+        let close = series.close[today];
+        let low = series.low[today];
+        if series.close[yesterday] >= series.open[yesterday]
+            || series.open[today] > series.close[yesterday] * 0.93
+            || series.volume[yesterday] <= 0.0
+            || series.volume[today] < series.volume[yesterday] * 1.2
+            || close < series.high[today] * 0.97
+            || low <= 0.0
+        {
+            return None;
+        }
+        Some(((close / low - 1.0) * 1e10).round() / 1e8)
+    }
+
+    pub fn weak_reclaim(&self, series: &crate::series::Series) -> Option<f64> {
+        if series.len() < 20 || self.change < 3.0 || crate::symbol::is_etf(&self.symbol) {
+            return None;
+        }
+        let today = series.len() - 1;
+        let close = series.close[today];
+        let open = series.open[today];
+        let low = series.low[today];
+        let opening_pct = ((open / series.close[today - 1] - 1.0) * 10000.0).round() / 100.0;
+        if opening_pct <= -3.0
+            || opening_pct >= 5.0
+            || low <= 0.0
+            || close <= open
+            || close <= series.open[today - 1]
+            || (today - 2..today).any(|day| series.close[day] >= series.open[day])
+        {
+            return None;
+        }
+        let mean =
+            |days: usize| series.close[series.len() - days..].iter().sum::<f64>() / days as f64;
+        let fast = mean(5);
+        let middle = mean(10);
+        if close <= fast || fast <= middle || middle <= mean(20) {
+            return None;
+        }
+        let hit_limit = (today - 10..today).any(|day| {
+            (series.raw_close[day] * 100.0).round() as i64 == auction_reversal::limit_cents(&self.symbol, series, day)
+        });
+        hit_limit.then(|| (close - low) * 100.0 / low)
+    }
+
     pub fn value(&self, metric: Metric) -> Option<f64> {
         let technicals = &self.technicals;
         match metric {
             Metric::Reclaim => technicals.reclaim,
+            Metric::WeakReclaim => technicals.weak_reclaim,
+            Metric::DeepReversal => technicals.deep_reversal,
             Metric::Change => Some(self.change),
             Metric::Amount => Some(self.amount),
             Metric::Turnover => self.turnover,

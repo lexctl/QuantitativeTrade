@@ -1,4 +1,6 @@
 mod alerts;
+mod pulse;
+mod reversal;
 mod briefing;
 mod screen_drafts;
 mod sentiment;
@@ -194,12 +196,16 @@ pub fn routes(services: Arc<Services>) -> Router {
         ticks::start_archive(Arc::downgrade(recorder));
     }
     alerts::start(Arc::downgrade(&services));
+    reversal::start(Arc::downgrade(&services));
+    pulse::start(Arc::downgrade(&services));
     Router::new()
         .route("/api/v1/briefing", get(briefing::list))
         .route("/api/v1/briefing/{id}/ack", post(briefing::ack))
         .route("/api/v1/briefing/daily",post(briefing::generate))
         .route("/api/v1/alerts", get(alerts::list).post(alerts::configure))
         .route("/api/v1/alerts/ws", get(alerts::subscribe))
+        .route("/api/v1/market/pulse", get(pulse::report))
+        .route("/api/v1/market/events/{id}/ack", post(alerts::read_event))
         .route("/api/v1/alerts/price", post(alerts::price))
         .route("/api/v1/alerts/{id}/ack", post(alerts::ack))
         .route("/api/v1/health", get(health))
@@ -212,6 +218,7 @@ pub fn routes(services: Arc<Services>) -> Router {
         .route("/api/v1/research/review", post(ticks::review))
         .route("/api/v1/charts/{symbol}", get(chart))
         .route("/api/v1/watchlist", get(watchlist).put(set_watchlist))
+        .route("/api/v1/watchlist/groups", get(groups).post(edit_groups))
         .route("/api/v1/templates", get(templates))
         .route("/api/v1/strategies", get(strategies).post(save_strategy))
         .route("/api/v1/strategies/{id}", delete(delete_strategy))
@@ -222,6 +229,7 @@ pub fn routes(services: Arc<Services>) -> Router {
         .route("/api/v1/screener/sentiment/edits", post(sentiment::start))
         .route("/api/v1/screener/sentiment/edits/{id}", get(sentiment::edit))
         .route("/api/v1/screener/auction", get(auction))
+        .route("/api/v1/screener/auction-reversal", get(reversal::report))
         .route("/api/v1/screener/drafts", post(screen_drafts::start).get(screen_drafts::saved))
         .route("/api/v1/screener/drafts/{id}", get(screen_drafts::get).post(screen_drafts::save))
         .route("/api/v1/screener/sync", post(start_sync))
@@ -301,6 +309,14 @@ async fn quotes(State(services): Shared, Query(query): Query<Symbols>) -> Reply<
 
 async fn watchlist(State(services): Shared) -> Reply<Vec<String>> {
     Ok(Json(services.store.watchlist()?))
+}
+
+async fn groups(State(services):Shared)->Reply<quant_core::watch::Book>{
+    Ok(Json(services.store.watch_book()?))
+}
+
+async fn edit_groups(State(services):Shared,Json(edit):Json<quant_core::watch::Edit>)->Reply<quant_core::watch::Book>{
+    Ok(Json(services.store.edit_groups(edit, MAX_SYMBOLS)?.map_err(ApiError::bad)?))
 }
 
 async fn set_watchlist(
@@ -532,7 +548,7 @@ async fn auction(State(services): Shared) -> Reply<quant_core::screener::Auction
 }
 
 async fn sentiment(State(services): Shared) -> Reply<quant_core::screener::LimitUpIndex> {
-    services.market.limit_up_index(services.store.sentiment_rules()?).await.map(Json).ok_or_else(|| {
+    pulse::collect(&services).await?.map(Json).ok_or_else(|| {
         ApiError(StatusCode::BAD_GATEWAY, "同花顺昨日涨停表现暂时不可用".into())
     })
 }
@@ -550,8 +566,10 @@ async fn screen_query(
         };
         use quant_core::screener::Metric;
         let mut rows = store.screen_rows(date)?;
-        if screen.sort==Metric::Reclaim || screen.ranges.iter().any(|range|range.metric==Metric::Reclaim) {
-            store.add_reclaims(date,&mut rows)?;
+        let uses = |metric| screen.sort == metric || screen.ranges.iter().any(|range| range.metric == metric);
+        let include_reversals = uses(Metric::WeakReclaim) || uses(Metric::DeepReversal);
+        if uses(Metric::Reclaim) || include_reversals {
+            store.add_reclaims(date, &mut rows, include_reversals)?;
         }
         let (total, top) = screen.run(&rows);
         Ok(Some(ScreenReply {

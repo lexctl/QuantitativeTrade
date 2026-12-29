@@ -2,6 +2,9 @@
 //! detail with its price chart.
 
 mod chart;
+mod intraday;
+pub(crate) mod pulse;
+pub(crate) mod groups;
 mod replay;
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
@@ -65,6 +68,7 @@ impl Task {
 /// Kept while other tabs are open: everything async work writes lives here.
 #[derive(Clone, Copy)]
 pub struct State {
+    groups: groups::Groups,
     started: Signal<bool>,
     indices: Signal<Part<Vec<Quote>>>,
     index_task: Task,
@@ -91,8 +95,17 @@ pub struct State {
 }
 
 impl State {
+    pub(crate) fn watched(self, symbol: &str) -> bool {
+        self.watch_symbols.with(|symbols| symbols.iter().any(|item| item == symbol))
+    }
+
+    pub(crate) fn in_group(self, symbol: &str) -> bool {
+        self.groups.includes(symbol)
+    }
+
     pub fn new() -> Self {
         Self {
+            groups: groups::Groups::new(),
             started: signal(false),
             indices: signal(Part::Loading),
             index_task: Task::new(),
@@ -179,7 +192,7 @@ fn load_watch(session: Session, state: State) {
     session.act(task.busy, task.message, "读取自选…", async move {
         let server = session.server.get();
         let loaded = async {
-            let symbols = server.watchlist().await?;
+            let symbols = groups::load(session, state).await?;
             state.watch_symbols.set(symbols.clone());
             state.watch_known.set(true);
             if symbols.is_empty() {
@@ -218,6 +231,7 @@ fn change_watch(session: Session, state: State, instrument: Instrument, add: boo
             symbols.retain(|symbol| symbol != &instrument.symbol);
         }
         let kept = server.set_watchlist(&symbols).await?;
+        state.groups.prune(&kept);
         state.watch_symbols.set(kept.clone());
         state.watch_known.set(true);
         let quotes = if kept.is_empty() {
@@ -442,6 +456,7 @@ fn list_page(session: Session, state: State) -> impl IntoElement {
                 .gap_4()
                 .child(title("市场"))
                 .child(indices_strip(session, state))
+                .child(pulse::panel(session, Some(state), None))
                 .child(search_row(session, state, query_ref))
                 .child(
                     when(
@@ -574,6 +589,7 @@ fn watch_panel(session: Session, state: State, query_ref: ElementRef) -> impl In
                     move || load_watch(session, state),
                 )),
         )
+        .child(groups::panel(session, state))
         .child(notice(state.watch_task))
         .child(
             when(
@@ -602,7 +618,7 @@ fn watch_panel(session: Session, state: State, query_ref: ElementRef) -> impl In
                         },
                         move || empty_watch(state, query_ref),
                     )
-                    .otherwise(move || watch_card(session, state))
+                    .otherwise(move || groups::list(session, state))
                 })
             }),
         )
@@ -649,23 +665,6 @@ fn empty_watch(state: State, query_ref: ElementRef) -> impl IntoElement {
                 },
             ))),
     )
-}
-
-fn watch_card(session: Session, state: State) -> impl IntoElement {
-    card(each(
-        move || {
-            state.watch.with(|part| match part {
-                Part::Ready(list) => list.clone(),
-                _ => Vec::new(),
-            })
-        },
-        |quote: &Quote| quote.symbol.clone(),
-        move |quote, index| {
-            view()
-                .child(when(move || index.get() > 0, divider))
-                .child(watch_row(session, state, quote))
-        },
-    ))
 }
 
 fn watch_row(session: Session, state: State, quote: ReadSignal<Quote>) -> impl IntoElement {
@@ -938,6 +937,7 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
         name: String::new(),
     });
     let strategy_instrument = instrument.clone();
+    let replay = replay::Replay::new();
     view()
         .absolute()
         .inset(px(0.0))
@@ -950,11 +950,14 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
                     .gap(px(10.0))
                     .child(view().flex_row().items_center().child(back_button(state)))
                     .child(quote_card(session, state, &instrument))
-                    .child(chart_card(session, state))
-                    .child(order_book(state))
+                    .child(chart_card(session, state, replay))
+                    .child(when(
+                        move || state.period.get() != chart::INTRADAY,
+                        move || order_book(state),
+                    ))
                     .child(when(
                         move || session.health.with(|health| health.ticks.is_some()),
-                        move || replay::panel(session, state),
+                        move || replay::panel(session, state, replay),
                     )),
             ),
         )

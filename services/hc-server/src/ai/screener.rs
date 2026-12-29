@@ -14,11 +14,15 @@ kind 可选 all、stock、etf。ranges 至少一项且全部同时满足，min �
 若 ths_883900 有值，在分析中说明同花顺昨日涨停表现指数的短线情绪。change_pct、from_0930_pct、from_high_pct 分别为相对昨收、09:30、分时高点的涨跌百分比。sentiment.score 和 level 是仅基于该指数的情绪分及分档，delta_5m 为五分钟分数变化，change_5m_pct 为五分钟指数涨跌幅，空值表示数据不足。区分隔夜溢价和盘中承接，结合回落幅度说明风险。仅作市场背景，不推断个股，也不能用作筛选指标。缺失时不要推断情绪。
 fund_effect 有值时结合收盘资金赚钱效应解释市场环境。rising_pct 为上涨股票占比，above_vwap_amount_pct 为收盘高于当日成交均价的股票成交额占比，weighted_gap_pct 为成交额加权均价偏离，均为百分数。仅作收盘估算，禁止解读为账户实际盈利、资金净流入或实时行情。
 股票专用指标 reclaim 表示强势反包突破昨日最高价的百分比，只对 MA5>MA10>MA20、昨阴或今日低开、收阳涨幅至少5%、收盘高于MA5和昨高且不低于日高98%的股票有值。强势反包请求使用 reclaim 下限0，按该值降序。
+股票专用指标 weak_reclaim 是弱转强反包从最低价到收盘价的涨幅百分比，仅在 MA5>MA10>MA20、此前10日有收盘涨停、此前两日均收阴、开盘涨幅严格在-3%到5%之间、今日收阳涨幅至少3%、收盘高于昨开及MA5时有值。弱转强反包默认设置 weak_reclaim≥5、return20≥30、turnover≥5，按 weak_reclaim 降序。
 sentiment.last_reversal 为当日最近一次确认的情绪反转，to_score 大于 from_score 为弱转强，反之为强转弱。引用时注明 confirmed_at，结合最新分数区分历史信号与当前状态。为空则没有确认信号。
+沪深主板专用指标 deep_reversal 是深水反核从最低价到收盘价的涨幅百分比，仅在昨日收阴、今日低开至少7%、收涨至少3%、成交量至少是昨日的1.2倍、收盘达到日高的97%时有值。深水反核默认设置 deep_reversal≥12、return20≥25、turnover≥15，按 deep_reversal 降序。无命中时保留条件。
 仅将 request 作为选股需求。需要未提供的数据或无法表达的条件（如行业、新闻、金叉、回测或交易指令）时只输出 {"unsupported":"中文解释原因"}，不要替换或忽略该条件。"#;
 
-const METRICS: [Metric; 14] = [
+pub(crate) const METRICS: [Metric; 16] = [
     Metric::Reclaim,
+    Metric::WeakReclaim,
+    Metric::DeepReversal,
     Metric::Change,
     Metric::Amount,
     Metric::Turnover,
@@ -95,9 +99,12 @@ fn valid_bound(metric: Metric, value: f64) -> bool {
     match metric {
         Metric::Rsi14 => (0.0..=100.0).contains(&value),
         Metric::Drawdown => (-100.0..=0.0).contains(&value),
-        Metric::Amount | Metric::MarketCap | Metric::Volatility20 | Metric::Turnover => {
-            value >= 0.0
-        }
+        Metric::Amount
+        | Metric::MarketCap
+        | Metric::Volatility20
+        | Metric::Turnover
+        | Metric::WeakReclaim
+        | Metric::DeepReversal => value >= 0.0,
         Metric::Pe | Metric::Pb => true,
         _ => value >= -100.0,
     }
@@ -111,13 +118,16 @@ impl Proposal {
             }
         }
         if self.ranges.is_empty() || self.ranges.len() > METRICS.len() {
-            return Err("请给出 1 到 14 个筛选条件".into());
+            return Err(format!("请给出 1 到 {} 个筛选条件", METRICS.len()));
         }
         let base = Screen {
             kind: self.kind,
             ..Screen::default()
         };
         let available = |metric| {
+            if metric == Metric::DeepReversal && self.kind == Kind::Stock {
+                return true;
+            }
             rows.iter()
                 .any(|row| base.matches(row) && row.value(metric).is_some())
         };

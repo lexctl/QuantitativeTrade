@@ -1,7 +1,7 @@
 //! The chart card: moving averages, ranges, the readout and the
 //! candles drawn on a canvas.
 
-use chrono::{Months, NaiveDate, Timelike};
+use chrono::{Months, NaiveDate};
 use hc_ui::{
     AMBER, BLUE, FALL, INK, LINE, MINT, MUTED, RISE, card, muted, paint, segmented, trend,
 };
@@ -70,7 +70,11 @@ pub(super) fn update_daily(chart: &mut Chart, quote: &Quote) {
     }
 }
 
-pub(super) fn chart_card(session: Session, state: State) -> impl IntoElement {
+pub(super) fn chart_card(
+    session: Session,
+    state: State,
+    replay: super::replay::Replay,
+) -> impl IntoElement {
     card(
         view()
             .gap(px(8.0))
@@ -117,12 +121,19 @@ pub(super) fn chart_card(session: Session, state: State) -> impl IntoElement {
                         .child(readout_view(state))
                 },
             ))
-            .child(chart_body(session, state))
+            .child(
+                when(
+                    move || state.period.get() == INTRADAY && replay.active.get(),
+                    move || super::intraday::plot(state, replay, true),
+                )
+                .otherwise(move || chart_body(session, state, replay)),
+            )
             .child(when(
                 move || {
-                    state
-                        .chart
-                        .with(|part| matches!(part, Part::Ready(chart) if chart.stale))
+                    !(state.period.get() == INTRADAY && replay.active.get())
+                        && state
+                            .chart
+                            .with(|part| matches!(part, Part::Ready(chart) if chart.stale))
                 },
                 move || {
                     text("行情暂未更新，显示的是已保存的数据")
@@ -206,7 +217,7 @@ fn readout_view(state: State) -> impl IntoElement {
     ))
 }
 
-fn chart_body(session: Session, state: State) -> impl IntoElement {
+fn chart_body(session: Session, state: State, replay: super::replay::Replay) -> impl IntoElement {
     when(
         move || matches!(state.chart.get(), Part::Loading),
         move || placeholder("读取行情…"),
@@ -248,7 +259,7 @@ fn chart_body(session: Session, state: State) -> impl IntoElement {
             .otherwise(move || {
                 when(
                     move || state.period.get() == INTRADAY,
-                    move || intraday_view(state),
+                    move || super::intraday::plot(state, replay, false),
                 )
                 .otherwise(move || canvas_view(state))
             })
@@ -262,126 +273,6 @@ fn placeholder(label: &'static str) -> impl IntoElement {
         .items_center()
         .justify_center()
         .child(muted(label))
-}
-
-fn intraday_view(state: State) -> impl IntoElement {
-    let width = signal(0.0_f32);
-    view()
-        .gap(px(6.0))
-        .child(
-            text(move || {
-                state.chart.with(|part| match part {
-                    Part::Ready(chart) if !chart.close.is_empty() => {
-                        let last = chart.close.len() - 1;
-                        format!(
-                            "{}  {}   分时价 {}   成交量 {}",
-                            chart.dates[last],
-                            chart.times[last].format("%H:%M"),
-                            format_number(chart.close[last], decimals_of(state)),
-                            super::format_amount(chart.volume[last] as f64)
-                        )
-                    }
-                    _ => String::new(),
-                })
-            })
-            .text_size(px(12.0))
-            .text_color(INK)
-            .tabular_nums(),
-        )
-        .child(
-            canvas(move || {
-                state.chart.with(|part| match part {
-                    Part::Ready(chart) if !chart.times.is_empty() => {
-                        draw_intraday(chart, width.get(), decimals_of(state))
-                    }
-                    _ => Painter::new(),
-                })
-            })
-            .test_id("intraday-chart")
-            .role(AccessibilityRole::Image)
-            .label("分时价格和分钟成交量")
-            .w_full()
-            .h(px(HEIGHT))
-            .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0)),
-        )
-}
-
-fn draw_intraday(chart: &Chart, width: f32, decimals: usize) -> Painter {
-    let mut painter = Painter::new().font(AXIS_FONT);
-    let right = width - 58.0;
-    if right < 60.0 {
-        return painter;
-    }
-    let last = chart.dates.len() - 1;
-    let start = chart
-        .dates
-        .partition_point(|date| *date < chart.dates[last]);
-    let prices = &chart.close[start..];
-    let high = prices.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let low = prices.iter().copied().fold(f64::INFINITY, f64::min);
-    let middle = (high + low) / 2.0;
-    let half = ((high - low) / 2.0).max(10f64.powi(-(decimals as i32)));
-    let volume_max = chart.volume[start..]
-        .iter()
-        .copied()
-        .max()
-        .unwrap_or(1)
-        .max(1) as f32;
-    let bottom = HEIGHT - DATE_BAND;
-    let price_height = bottom - VOLUME_HEIGHT - GAP - 12.0;
-    let top = |price: f64| 6.0 + ((middle + half - price) / (2.0 * half)) as f32 * price_height;
-    for price in [middle + half, middle, middle - half] {
-        painter = painter
-            .stroke_color(LINE)
-            .begin_path()
-            .move_to(0.0, top(price))
-            .line_to(right, top(price))
-            .stroke()
-            .fill_color(MUTED)
-            .text_align(CanvasTextAlign::Right)
-            .text_baseline(CanvasTextBaseline::Middle)
-            .fill_text(&format_number(price, decimals), width - 1.0, top(price));
-    }
-    painter = painter
-        .text_align(CanvasTextAlign::Left)
-        .fill_text("09:30", 0.0, HEIGHT - 6.0)
-        .text_align(CanvasTextAlign::Center)
-        .fill_text("11:30 / 13:00", right / 2.0, HEIGHT - 6.0)
-        .text_align(CanvasTextAlign::Right)
-        .fill_text("15:00", right, HEIGHT - 6.0);
-    let mut previous = None;
-    for index in start..=last {
-        let time = chart.times[index];
-        let minute = time.hour() * 60 + time.minute();
-        let slot = match minute {
-            570..=690 => minute - 570,
-            780..=900 => minute - 780 + 120,
-            _ => continue,
-        };
-        let left = right * slot as f32 / 240.0;
-        let price = chart.close[index];
-        let height = VOLUME_HEIGHT * chart.volume[index] as f32 / volume_max;
-        painter = painter
-            .fill_color(trend(price - chart.open[index]))
-            .fill_rect(left, bottom - height, 1.0, height);
-        if let Some((prior, prior_left, prior_top)) = previous
-            && slot == prior + 1
-        {
-            painter = painter
-                .stroke_color(MINT)
-                .line_width(1.5)
-                .begin_path()
-                .move_to(prior_left, prior_top)
-                .line_to(left, top(price))
-                .stroke();
-        } else {
-            painter = painter
-                .fill_color(MINT)
-                .fill_rect(left, top(price), 2.0, 2.0);
-        }
-        previous = Some((slot, left, top(price)));
-    }
-    painter
 }
 
 fn canvas_view(state: State) -> impl IntoElement {

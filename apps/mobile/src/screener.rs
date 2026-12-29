@@ -2,6 +2,7 @@
 
 mod ai;
 mod auction;
+mod reversal;
 mod sentiment;
 
 use std::time::Duration;
@@ -39,7 +40,7 @@ struct Info {
     scale: f64,
 }
 
-const METRICS: [Info; 14] = [
+const METRICS: [Info; 16] = [
     Info {
         metric: Metric::Change,
         key: "change",
@@ -135,6 +136,20 @@ const METRICS: [Info; 14] = [
         metric: Metric::Reclaim,
         key: "reclaim",
         name: "反包越昨高",
+        unit: "%",
+        scale: 1.0,
+    },
+    Info {
+        metric: Metric::WeakReclaim,
+        key: "weak_reclaim",
+        name: "弱转强反弹幅",
+        unit: "%",
+        scale: 1.0,
+    },
+    Info {
+        metric: Metric::DeepReversal,
+        key: "deep_reversal",
+        name: "深水反核反弹幅",
         unit: "%",
         scale: 1.0,
     },
@@ -262,7 +277,41 @@ fn value_low_vol() -> Screen {
     )
 }
 
-const PRESETS: [Preset; 8] = [
+const PRESETS: [Preset; 10] = [
+    Preset {
+        id: "deep-reversal",
+        name: "深水反核",
+        note: "主板低开 ≥7%，放量反弹 ≥12%",
+        screen: || {
+            preset(
+                Kind::Stock,
+                &[
+                    (Metric::DeepReversal, Some(12.0), None),
+                    (Metric::Return20, Some(25.0), None),
+                    (Metric::Turnover, Some(15.0), None),
+                ],
+                Metric::DeepReversal,
+                false,
+            )
+        },
+    },
+    Preset {
+        id: "weak-reclaim",
+        name: "弱转强反包",
+        note: "两阴后收复昨开，低点反弹 ≥5%",
+        screen: || {
+            preset(
+                Kind::Stock,
+                &[
+                    (Metric::WeakReclaim, Some(5.0), None),
+                    (Metric::Return20, Some(30.0), None),
+                    (Metric::Turnover, Some(5.0), None),
+                ],
+                Metric::WeakReclaim,
+                false,
+            )
+        },
+    },
     Preset {
         id: "reclaim",
         name: "强势反包",
@@ -363,6 +412,7 @@ enum Sheet {
     None,
     Ai,
     Auction,
+    Reversal,
     Sentiment,
     Condition,
     Sort,
@@ -388,6 +438,8 @@ pub struct State {
     sentiment: Signal<Option<LimitUpIndex>>,
     editor: sentiment::Editor,
     answer: Signal<Answer>,
+    picks: market::groups::Picks,
+    candidates: market::groups::Picks,
     query_task: Task,
     /// The sheet over the list, and what the editor holds.
     sheet: Signal<Sheet>,
@@ -410,6 +462,8 @@ impl State {
             sentiment: signal(None),
             editor: sentiment::Editor::new(),
             answer: signal(Answer::Loading),
+            picks: signal(Vec::new()),
+            candidates: signal(Vec::new()),
             query_task: Task::new(),
             sheet: signal(Sheet::None),
             draft: signal(Draft {
@@ -439,8 +493,8 @@ pub fn page(session: Session, market: market::State, state: State) -> impl IntoE
     view()
         .flex_1()
         .child(list_page(session, state, market))
+        .child(sheet_page(session, state, market))
         .child(market::detail(session, market))
-        .child(sheet_page(session, state))
 }
 
 /// Asks for the rows of the default screen the first time the tab shows.
@@ -458,6 +512,7 @@ fn ensure_loaded(session: Session, state: State) {
 /// Asks the server for the rows of the screen as it is now; asks again when
 /// the conditions changed while the answer was on its way.
 fn run(session: Session, state: State) {
+    state.picks.set(Vec::new());
     state.answer.set(Answer::Loading);
     let task = state.query_task;
     session.act(task.busy, task.message, "筛选中…", async move {
@@ -605,6 +660,10 @@ fn list_page(session: Session, state: State, market: market::State) -> impl Into
                 .otherwise(move || {
                     view()
                         .gap_4()
+                        .child(hc_ui::secondary("次日弱转强", state.idle, move || {
+                            state.candidates.set(Vec::new());
+                            state.sheet.set(Sheet::Reversal);
+                        }))
                         .child(sentiment_card(state))
                         .child(sentiment::funds(state))
                         .child(presets_card(session, state))
@@ -935,6 +994,14 @@ fn rows_card(session: Session, state: State, market: market::State) -> impl Into
                     ),
             )
             .child(muted("不含 ST、停牌和上市不足 60 个交易日的标的"))
+            .child(when(move || shown() > 0, move || {
+                market::groups::batch(session, market, state.picks, move || {
+                    state.answer.with(|answer| match answer {
+                        Answer::Rows(reply) => reply.rows.iter().map(|row| row.symbol.clone()).collect(),
+                        _ => Vec::new(),
+                    })
+                }, false)
+            }))
             .child(divider())
             .child(when(move || total() == 0, empty_hint))
             .child(each(
@@ -948,7 +1015,9 @@ fn rows_card(session: Session, state: State, market: market::State) -> impl Into
                 move |row, index| {
                     view()
                         .child(when(move || index.get() > 0, divider))
-                        .child(result_row(session, state, market, row))
+                        .child(view().flex_row().items_center()
+                            .child(market::groups::check(state.picks, row.get_untracked().symbol))
+                            .child(view().flex_1().child(result_row(session, state, market, row))))
                 },
             ))
             .child(when(
@@ -1248,7 +1317,7 @@ fn failed_sync_view(session: Session, state: State) -> impl IntoElement {
 
 // --- The sheets: adding a condition, choosing the sort ---
 
-fn sheet_page(session: Session, state: State) -> impl IntoElement {
+fn sheet_page(session: Session, state: State, market: market::State) -> impl IntoElement {
     when(
         move || state.sheet.get() != Sheet::None,
         move || {
@@ -1260,6 +1329,10 @@ fn sheet_page(session: Session, state: State) -> impl IntoElement {
                         .pb_8()
                         .gap_4()
                         .child(back_button(state))
+                        .child(when(
+                            move || state.sheet.get() == Sheet::Reversal,
+                            move || reversal::sheet(session, state, market),
+                        ))
                         .child(when(
                             move || state.sheet.get() == Sheet::Sentiment,
                             move || sentiment::sheet(session, state),
@@ -1698,6 +1771,8 @@ fn format_value(metric: Metric, value: Option<f64>) -> String {
         | Metric::Return20
         | Metric::Return60
         | Metric::Reclaim
+        | Metric::WeakReclaim
+        | Metric::DeepReversal
         | Metric::Drawdown => format_percent(value),
     }
 }

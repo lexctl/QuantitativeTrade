@@ -3,6 +3,8 @@ mod common;
 
 use common::{connect, health};
 use nsh_core::element::{HttpBody, HttpRequest};
+use nsh_core::prelude::{point, px};
+use nsh_testing::DragOptions;
 use serde_json::{Value, json};
 
 const INDICES_ROUTE: &str = "GET /quotes?symbols=sh000001,sz399001,sh000300";
@@ -90,6 +92,39 @@ fn body_text(request: &HttpRequest) -> String {
         HttpBody::Bytes(bytes) => String::from_utf8(bytes.clone()).unwrap(),
         _ => panic!("no body"),
     }
+}
+
+#[test]
+fn opens_pulse_and_filters_watchlist_by_group() {
+    let mut fixture = connect(vec![
+        health(),
+        (INDICES_ROUTE, 200, indices()),
+        (
+            "GET /watchlist/groups",
+            200,
+            json!({"symbols":["sh510300","sz000001"],"groups":{"银行":["sz000001"]}}),
+        ),
+        (
+            "GET /quotes?symbols=sh510300,sz000001",
+            200,
+            json!([etf_quote(), bank_quote()]),
+        ),
+        (
+            "GET /market/pulse",
+            200,
+            json!({"date":"2026-12-29","index":null,"events":[
+                {"id":1,"date":"2026-12-29","time":"13:34:00","symbol":"sz000001","name":"平安银行","reason":"快速拉升","price":11.2,"close":11.3,"unread":false}
+            ]}),
+        ),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("id:row-sh510300").unwrap();
+    app.press("id:group-false-银行").unwrap();
+    app.wait_for("id:row-sz000001").unwrap();
+    assert!(!app.screen().shows("沪深300ETF"));
+    app.press("异动提醒").unwrap();
+    app.wait_for("快速拉升 · 触发 11.200 · 至收盘 +0.89%")
+        .unwrap();
 }
 
 #[test]
@@ -253,6 +288,20 @@ fn intraday_and_five_levels_use_the_selected_security() {
     }
     app.press("分时").unwrap();
     app.wait_for("id:intraday-chart").unwrap();
+    app.wait_for("id:intraday-book").unwrap();
+    for label in ["卖五", "4.187", "买五", "4.177", "委比 +5.73%"] {
+        assert!(app.screen().shows(label), "{label}");
+    }
+    assert!(!app.screen().shows("五档盘口"));
+    app.drag_and_hold(
+        "id:intraday-chart",
+        point(px(-200.0), px(0.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.wait_for("该时刻暂无五档").unwrap();
+    app.drop_held().unwrap();
+    app.wait_for("委比 +5.73%").unwrap();
     app.press("日K线").unwrap();
     app.wait_for("3月").unwrap();
 }
@@ -261,6 +310,9 @@ fn intraday_and_five_levels_use_the_selected_security() {
 fn replays_earlier_snapshots() {
     let mut online = health();
     online.2["ticks"] = json!({"trading": true});
+    let mut minutes = chart(false);
+    minutes["dates"] = json!(vec!["2026-12-28"; 5]);
+    minutes["times"] = json!(["09:30:00", "09:31:00", "09:32:00", "09:33:00", "09:34:00"]);
     let mut fixture = connect(vec![
         online,
         ("GET /watchlist", 200, json!(["sh510300"])),
@@ -268,11 +320,17 @@ fn replays_earlier_snapshots() {
         (INDICES_ROUTE, 200, indices()),
         ("GET /charts/sh510300?adjusted=true", 200, chart(false)),
         (
+            "GET /charts/sh510300?adjusted=false&minutes=1",
+            200,
+            minutes,
+        ),
+        (
             "GET /ticks/sh510300",
             200,
             json!({
                 "dates":["2026-12-28","2026-12-25"],"date":"2026-12-28",
-                "points":[{"time":"09:30:00","price":4.001},{"time":"09:30:03","price":4.002}]
+                "points":[{"time":"09:30:00","price":4.001},{"time":"09:30:03","price":4.002,
+                    "bids":[[4.001,30],null,null,null,null],"asks":[[4.003,10],null,null,null,null]}]
             }),
         ),
         (
@@ -280,7 +338,8 @@ fn replays_earlier_snapshots() {
             200,
             json!({
                 "dates":["2026-12-28","2026-12-25"],"date":"2026-12-25",
-                "points":[{"time":"14:56:00","price":3.999}]
+                "points":[{"time":"14:56:00","price":3.999,
+                    "bids":[[3.998,10],null,null,null,null],"asks":[[4.000,30],null,null,null,null]}]
             }),
         ),
     ]);
@@ -288,10 +347,18 @@ fn replays_earlier_snapshots() {
     app.wait_for("id:row-sh510300").unwrap();
     app.press("id:row-sh510300").unwrap();
     app.wait_for("id:tick-chart").unwrap();
+    app.wait_for("委比 +50.00%").unwrap();
+    app.press("分时").unwrap();
+    app.wait_for("id:intraday-chart").unwrap();
     app.press("id:tick-play").unwrap();
+    app.wait_for("id:tick-chart").unwrap();
     app.wait_for("09:30:03    4.002    2/2").unwrap();
     app.press("前日").unwrap();
     app.wait_for("14:56:00    3.999    1/1").unwrap();
+    app.wait_for("委比 -50.00%").unwrap();
+    assert!(app.screen().shows("3.998"));
+    app.press("最新快照").unwrap();
+    app.wait_for("id:intraday-chart").unwrap();
 }
 
 #[test]

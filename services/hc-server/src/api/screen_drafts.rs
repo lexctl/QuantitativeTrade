@@ -22,7 +22,7 @@ pub(super) async fn start(
             "请用 1 到 {MAX_REQUEST} 个字描述选股想法"
         )));
     }
-    if input.current.ranges.len() > 14 {
+    if input.current.ranges.len() > screener::METRICS.len() {
         return Err(ApiError::bad("当前筛选条件过多"));
     }
     let model = services.model.as_ref().ok_or_else(|| {
@@ -68,7 +68,9 @@ async fn generate(
         .filter(|quote| quote.date == date);
     let (question, rows) = blocking(move || {
         let mut rows = store.screen_rows(date).map_err(|_| "读取选股数据失败")?;
-        store.add_reclaims(date,&mut rows).map_err(|_|"读取反包形态失败")?;
+        store
+            .add_reclaims(date, &mut rows, true)
+            .map_err(|_| "读取反包形态失败")?;
         if rows.is_empty() {
             return Err("选股数据已更新，请重新生成");
         }

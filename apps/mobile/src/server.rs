@@ -44,14 +44,24 @@ pub struct TickSeries {
     pub points: Vec<TickPoint>,
 }
 
-#[derive(Clone, PartialEq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize)]
 pub struct TickPoint {
     pub time: NaiveTime,
     pub price: f64,
+    #[serde(default)]
+    pub prev_close: f64,
+    #[serde(default)]
+    pub bids: [Option<(f64, i64)>; 5],
+    #[serde(default)]
+    pub asks: [Option<(f64, i64)>; 5],
+    pub volume: Option<i64>,
+    pub amount: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct Inbox {
+    #[serde(default)]
+    pub events: Vec<quant_core::watch::Event>,
     #[serde(default)]
     pub price_watches: Vec<PriceWatch>,
     pub alerts: Vec<Alert>,

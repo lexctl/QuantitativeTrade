@@ -119,7 +119,9 @@ fn parse(body: &str, rules: SentimentRules) -> Option<LimitUpIndex> {
             (sample.0, reading.score, reading.change_5m_pct)
         })
         .collect();
-    sentiment.last_reversal = last_reversal(&scores, rules);
+    sentiment.reversals = reversals(&scores, rules);
+    sentiment.last_reversal = sentiment.reversals.last().cloned();
+    sentiment.curve = scores.iter().map(|&(time, score, _)| (time, score)).collect();
     Some(LimitUpIndex {
         date,
         time,
@@ -132,12 +134,12 @@ fn parse(body: &str, rules: SentimentRules) -> Option<LimitUpIndex> {
     })
 }
 
-fn last_reversal(
+fn reversals(
     scores: &[(NaiveTime, u8, Option<f64>)],
     rules: SentimentRules,
-) -> Option<Reversal> {
+) -> Vec<Reversal> {
     let [_, weak_end, strong_start, _] = rules.thresholds;
-    let mut last = None;
+    let mut confirmed = Vec::new();
     let mut previous_direction = 0;
     for window in scores.windows(7) {
         let (confirmed_at, to_score, change) = window[6];
@@ -166,19 +168,19 @@ fn last_reversal(
             }
         };
         let current = direction(6);
-        if current != 0 && current == direction(5) && previous_direction != current {
-            last = Some(Reversal {
+        if current != 0 && current == direction(5) && previous_direction != current && let Some(change_5m_pct) = change {
+            confirmed.push(Reversal {
                 confirmed_at,
                 from_score: window[1].1,
                 to_score,
-                change_5m_pct: change?,
+                change_5m_pct,
             });
             previous_direction = current;
         } else if current == 0 {
             previous_direction = 0;
         }
     }
-    last
+    confirmed
 }
 
 #[cfg(test)]

@@ -347,6 +347,17 @@ pub(super) async fn series(
 }
 
 impl Recorder {
+    fn book_sql(side: &str) -> String {
+        let levels = (1..=5)
+            .map(|level| {
+                let price = format!("{side}_px_{level}");
+                let size = format!("{side}_qty_{level}");
+                format!("CASE WHEN {price} IS NOT NULL AND {size} IS NOT NULL THEN json_array({price}, {size}) END")
+            })
+            .collect::<Vec<_>>();
+        format!("json_array({}) AS {side}s", levels.join(", "))
+    }
+
     fn series(&self, symbol: &str, date: Option<NaiveDate>) -> TickResult<serde_json::Value> {
         let days = self
             .db
@@ -372,31 +383,37 @@ impl Recorder {
                 drop(db);
                 let output = self.run_sql(&format!(
                     "SELECT quote_time AS time, price::DOUBLE AS price, cum_volume AS volume,
-                     cum_amount::DOUBLE AS amount FROM read_parquet('{path}')
-                     WHERE symbol='{symbol}' ORDER BY quote_time"
+                     cum_amount::DOUBLE AS amount, prev_close::DOUBLE AS prev_close,
+                     {}, {} FROM read_parquet('{path}')
+                     WHERE symbol='{symbol}' ORDER BY quote_time",
+                    Self::book_sql("bid"),
+                    Self::book_sql("ask")
                 ))?;
                 if !output.trim_ascii().is_empty() {
                     points = serde_json::from_slice(&output)?;
                 }
             } else {
-                let mut query = db.prepare(
-                    "SELECT quote_time,json_extract(payload,'$.price'),json_extract(payload,'$.volume'),
-                     json_extract(payload,'$.amount') FROM pending
-                     WHERE trading_day=?1 AND symbol=?2 ORDER BY quote_time"
-                )?;
-                points = query
-                    .query_map(params![day, symbol], |row| {
-                        Ok(serde_json::json!({
-                            "time": row.get::<_,String>(0)?,
-                            "price": row.get::<_,f64>(1)?,
-                            "volume": row.get::<_,i64>(2)?,
-                            "amount": row.get::<_,f64>(3)?
-                        }))
-                    })?
+                let rows = db.prepare(
+                    "SELECT payload FROM pending WHERE trading_day=?1 AND symbol=?2 ORDER BY quote_time"
+                )?.query_map(params![day, symbol], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
+                drop(db);
+                for payload in rows {
+                    let mut point: serde_json::Map<String, serde_json::Value> =
+                        serde_json::from_str(&payload)?;
+                    point.retain(|key, _| {
+                        matches!(
+                            key.as_str(),
+                            "time" | "price" | "volume" | "amount" | "prev_close" | "bids" | "asks"
+                        )
+                    });
+                    points.push(serde_json::Value::Object(point));
+                }
             }
         }
-        Ok(serde_json::json!({"dates":days,"date":selected,"points":points}))
+        let mut result = serde_json::json!({"dates":days,"date":selected});
+        result["points"] = serde_json::Value::Array(points);
+        Ok(result)
     }
 }
 
@@ -412,7 +429,7 @@ mod tests {
         let mut bids = [None; 5];
         bids[0] = Some((price, 30));
         let mut asks = [None; 5];
-        asks[0] = Some((price + 0.001, 10));
+        asks[0] = Some(((price * 1000.0 + 1.0).round() / 1000.0, 10));
         (
             Quote {
                 symbol: symbol.to_owned(),
@@ -451,7 +468,8 @@ mod tests {
     #[test]
     fn pending_filters_and_recovers() -> TickResult<()> {
         let (dir, recorder) = fixture();
-        let morning = sample("sh510300", at("10:12:00"), 4.001, 100);
+        let mut morning = sample("sh510300", at("10:12:00"), 4.001, 100);
+        morning.0.asks[4] = Some((4.006, 123));
         let mut stale = morning.clone();
         stale.0.time = Some(at("10:11:44").time());
         let noon = sample("sh510300", at("12:03:01"), 4.002, 200);
@@ -460,6 +478,16 @@ mod tests {
         assert_eq!(recorder.status(at("15:00:00")).rows_today, 2);
         let points = recorder.series("sh510300", None)?;
         assert_eq!(points["points"][0]["price"], 4.001);
+        assert_eq!(points["points"][0]["prev_close"], 4.0);
+        assert_eq!(
+            points["points"][0]["bids"][0],
+            serde_json::json!([4.001, 30])
+        );
+        assert_eq!(
+            points["points"][0]["asks"][4],
+            serde_json::json!([4.006, 123])
+        );
+        assert!(points["points"][0]["asks"][3].is_null());
         assert_eq!(points["points"][1]["volume"], 300);
         recorder.archive(at("15:04:59"))?;
         drop(recorder);
@@ -485,8 +513,10 @@ mod tests {
         }
         let start = at("09:30:00");
         let second = start + chrono::Duration::days(1);
+        let mut opening = sample("sh510300", start, 4.001, 100);
+        opening.0.bids[4] = Some((3.997, 99));
         recorder.insert(&[
-            sample("sh510300", start, 4.001, 100),
+            opening,
             sample("sh510300", at("09:30:03"), 4.002, 300),
             sample("sh510300", at("09:30:24"), 4.003, 400),
             sample("sh510300", at("13:00:00"), 4.004, 500),

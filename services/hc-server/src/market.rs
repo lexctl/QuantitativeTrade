@@ -244,6 +244,12 @@ impl Market {
         parse_quotes(&encoding_rs::GBK.decode(&bytes).0)
     }
 
+    pub(crate) async fn indications(&self, symbols:&[String],date:NaiveDate)->Result<Vec<(String,NaiveTime,f64)>,String>{
+        let url=format!("{}/q={}",self.urls.quotes,symbols.join(","));
+        let bytes=self.get_bytes(&url,&[]).await?;
+        Ok(encoding_rs::GBK.decode(&bytes).0.lines().filter_map(|line|indicative(line,date)).collect())
+    }
+
     async fn get(&self, url: &str, query: &[(&str, &str)]) -> Result<String, String> {
         let bytes = self.get_bytes(url, query).await?;
         String::from_utf8(bytes).map_err(|_| "行情源返回的内容无法识别".to_owned())
@@ -409,6 +415,17 @@ fn parse_factors(text: &str) -> Result<Vec<Factor>, String> {
 }
 
 /// `v_sh510300="1~name~510300~3.971~3.978~..";` on a line each.
+fn indicative(line:&str,date:NaiveDate)->Option<(String,NaiveTime,f64)> {
+    let (key,value)=line.trim().split_once('=')?;
+    let symbol=key.strip_prefix("v_")?;
+    let fields:Vec<_>=value.trim_matches(['"',';']).split('~').collect();
+    let stamp=NaiveDateTime::parse_from_str(fields.get(30)?,"%Y%m%d%H%M%S").ok()?;
+    let bid=fields.get(9)?.parse::<f64>().ok()?;
+    let ask=fields.get(19)?.parse::<f64>().ok()?;
+    if stamp.date()!=date || bid!=ask || !bid.is_finite() || bid<=0.0 {return None;}
+    Some((symbol.to_owned(),stamp.time(),bid))
+}
+
 fn parse_quotes(text: &str) -> Result<Vec<Quote>, String> {
     let mut quotes = Vec::new();
     for line in text.lines().filter(|line| line.contains('~')) {

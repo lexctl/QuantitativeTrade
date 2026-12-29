@@ -1,0 +1,1352 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>市场观察 · QuantitativeTrade</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0d1118;
+        --card: #151b25;
+        --line: #27303c;
+        --text: #f2f5fa;
+        --soft: #a2afc2;
+        --mint: #58e0c2;
+        --rise: #ff808a;
+        --fall: #4cd7a5;
+        --blue: #98afff;
+        --gold: #f9be77;
+        --fill: #212a37;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.6 Inter,
+          "Microsoft YaHei UI",
+          "PingFang SC",
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      button,
+      select,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button {
+        background: transparent;
+        border: 0;
+        padding: 0;
+      }
+      button:hover {
+        color: var(--mint);
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: 2px solid var(--gold);
+        outline-offset: 2px;
+      }
+      button:disabled {
+        color: var(--soft);
+        opacity: 0.55;
+        cursor: default;
+      }
+      button,
+      .btn {
+        transition:
+          background 0.16s,
+          color 0.16s;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 27px;
+        letter-spacing: 1px;
+      }
+      h2 {
+        font-size: 17px;
+      }
+      h3 {
+        font-size: 15px;
+      }
+      small,
+      .dim,
+      time,
+      dt {
+        font-size: 12.5px;
+        color: var(--soft);
+      }
+      p {
+        line-height: 1.85;
+      }
+      strong {
+        font-weight: 650;
+      }
+      .rise {
+        color: var(--rise);
+      }
+      .fall {
+        color: var(--fall);
+      }
+      .accent {
+        color: var(--mint);
+      }
+      .gold {
+        color: var(--gold);
+      }
+      .blue {
+        color: var(--blue);
+      }
+      .shell {
+        max-width: 1250px;
+        margin: auto;
+        padding: 0 30px;
+      }
+      .line,
+      .pair,
+      .brand,
+      nav,
+      .tabs,
+      .toolbar,
+      .labels,
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .pair,
+      .labels,
+      .head {
+        justify-content: space-between;
+      }
+      .wrap,
+      .toolbar {
+        flex-wrap: wrap;
+      }
+      .header {
+        background: #101620;
+        border-bottom: 1px solid var(--line);
+      }
+      .header .shell {
+        display: flex;
+        align-items: center;
+        gap: 54px;
+        min-height: 72px;
+      }
+      .brand {
+        font-size: 17px;
+        font-weight: 700;
+        gap: 10px;
+        letter-spacing: -0.4px;
+      }
+      .logo {
+        display: flex;
+        gap: 3px;
+        align-items: center;
+        background: #173b39;
+        border-radius: 10px;
+        padding: 6px 9px;
+        height: 34px;
+      }
+      .logo i {
+        display: block;
+        width: 4px;
+        background: var(--mint);
+        border-radius: 3px;
+        height: 12px;
+      }
+      .logo i:nth-child(2) {
+        height: 23px;
+      }
+      .logo i:last-child {
+        height: 16px;
+      }
+      nav {
+        gap: 28px;
+      }
+      nav button {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--soft);
+        height: 72px;
+        position: relative;
+      }
+      nav .chosen {
+        color: var(--mint);
+      }
+      nav .chosen:after {
+        content: "";
+        height: 3px;
+        border-radius: 2px;
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        background: var(--mint);
+      }
+      .badge {
+        font-size: 11px;
+        color: var(--bg);
+        background: var(--mint);
+        padding: 2px 6px;
+        border-radius: 12px;
+        margin-left: 5px;
+      }
+      .demo {
+        margin-left: auto;
+        color: var(--gold);
+        font-size: 12px;
+        background: #30281e;
+        padding: 4px 10px;
+        border-radius: 6px;
+        white-space: nowrap;
+      }
+      .head {
+        margin: 26px 0 20px;
+      }
+      .head p {
+        color: var(--soft);
+        font-size: 13px;
+      }
+      .btn,
+      select {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--fill);
+        border-radius: 9px;
+        min-height: 38px;
+        padding: 6px 14px;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .primary,
+      .primary:hover {
+        background: var(--mint);
+        color: #0b2722;
+      }
+      .primary:hover {
+        background: #8cecd4;
+      }
+      .tabs {
+        gap: 5px;
+        overflow: auto;
+        scrollbar-width: none;
+        margin-bottom: 18px;
+      }
+      .tabs button {
+        flex-shrink: 0;
+        color: var(--soft);
+        font-weight: 600;
+        min-height: 38px;
+        padding: 6px 14px;
+        border-radius: 9px;
+      }
+      .tabs button.chosen,
+      .tabs button:hover {
+        color: var(--mint);
+        background: #173630;
+      }
+      .grid,
+      .stack,
+      .metrics,
+      .two,
+      .columns {
+        display: grid;
+        gap: 16px;
+        min-width: 0;
+      }
+      .grid {
+        grid-template-columns: minmax(0, 1.88fr) minmax(310px, 1fr);
+        align-items: start;
+      }
+      .stack {
+        align-content: start;
+      }
+      .metrics {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      .two {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .columns {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .panel,
+      .stat {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 20px;
+        min-width: 0;
+      }
+      .stat {
+        padding: 15px 17px;
+        text-align: left;
+      }
+      .stat strong {
+        display: block;
+        font-size: clamp(19px, 2vw, 26px);
+        line-height: 1.45;
+        margin: 3px 0;
+      }
+      .stat:hover {
+        background: #19212d;
+        border-color: #466275;
+      }
+      .stat span {
+        font-size: 13px;
+        color: var(--soft);
+      }
+      .stat small {
+        display: block;
+      }
+      .panel > .pair:first-child {
+        margin-bottom: 14px;
+      }
+      .link {
+        color: var(--mint);
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .hero {
+        background: linear-gradient(145deg, #192831 0%, var(--card) 56%);
+      }
+      .number {
+        font-size: 44px;
+        line-height: 1.2;
+        letter-spacing: -1px;
+        font-weight: 650;
+      }
+      .grade {
+        font-size: 15px;
+        font-weight: 600;
+        border-radius: 8px;
+        padding: 3px 10px;
+        color: var(--mint);
+        background: #173630;
+      }
+      .chart {
+        position: relative;
+        width: 100%;
+        height: 230px;
+        margin: 12px 0 0;
+      }
+      .chart canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: crosshair;
+        touch-action: pan-y;
+      }
+      .range {
+        width: 100%;
+        accent-color: var(--mint);
+        margin: 8px 0 0;
+        cursor: pointer;
+      }
+      .labels {
+        font-size: 12px;
+        color: var(--soft);
+      }
+      .track {
+        height: 8px;
+        background: var(--fill);
+        border-radius: 6px;
+        overflow: hidden;
+        display: flex;
+        margin: 14px 0 9px;
+      }
+      .track span {
+        display: block;
+        height: 100%;
+      }
+      .feed,
+      .rows {
+        display: grid;
+      }
+      .feed button,
+      .row {
+        display: grid;
+        align-items: center;
+        min-width: 0;
+        text-align: left;
+        gap: 12px;
+        padding: 14px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .feed button {
+        grid-template-columns: 54px 1fr auto;
+      }
+      .row {
+        grid-template-columns: minmax(90px, 1fr) minmax(68px, 1fr) minmax(55px, auto);
+      }
+      .row > :last-child {
+        text-align: right;
+      }
+      .row small,
+      .feed small {
+        display: block;
+        margin-top: 2px;
+      }
+      .feed button:last-child,
+      .row:last-child {
+        border: none;
+      }
+      .feed button:hover,
+      .row:hover {
+        background: #1b2431;
+      }
+      .mark {
+        display: inline-block;
+        height: 7px;
+        width: 7px;
+        background: var(--mint);
+        border-radius: 10px;
+        margin-right: 6px;
+      }
+      .mark.off {
+        background: var(--line);
+      }
+      .feed time {
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .tag {
+        font-size: 12px;
+        white-space: nowrap;
+        padding: 3px 7px;
+        background: var(--fill);
+        border-radius: 6px;
+      }
+      .panel h2 + .dim {
+        margin: 6px 0 12px;
+      }
+      .barrow {
+        display: grid;
+        grid-template-columns: 90px 1fr 66px;
+        gap: 15px;
+        align-items: center;
+        padding: 10px 0;
+      }
+      .barrow strong {
+        text-align: right;
+      }
+      .barrow .track {
+        margin: 0;
+        height: 10px;
+      }
+      .insight {
+        background: linear-gradient(120deg, #192839, #151b25);
+        border-color: #2d4055;
+      }
+      .insight p {
+        font-size: 14px;
+        color: #d9e2ee;
+        margin-bottom: 12px;
+      }
+      .stack .panel .line + .line {
+        margin-top: 10px;
+      }
+      .rule {
+        padding: 14px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .rule:last-child {
+        border: 0;
+      }
+      .rule small {
+        display: block;
+      }
+      .switch {
+        height: 26px;
+        width: 46px;
+        flex: none;
+        background: #384455;
+        border-radius: 16px;
+        padding: 4px;
+      }
+      .switch:before {
+        content: "";
+        display: block;
+        width: 18px;
+        height: 18px;
+        background: #fff;
+        border-radius: 50%;
+      }
+      .switch[aria-checked="true"] {
+        background: var(--mint);
+      }
+      .switch[aria-checked="true"]:before {
+        transform: translateX(20px);
+        background: #0d362e;
+      }
+      .empty {
+        padding: 30px 0;
+        text-align: center;
+        color: var(--soft);
+      }
+      dialog {
+        background: #171f2c;
+        color: var(--text);
+        border: 1px solid #394557;
+        border-radius: 18px;
+        width: min(460px, 94vw);
+        padding: 24px;
+        box-shadow: 0 20px 70px #0009;
+      }
+      dialog::backdrop {
+        background: #050911b8;
+        backdrop-filter: blur(3px);
+      }
+      dialog .pair {
+        margin-bottom: 16px;
+      }
+      dialog p {
+        margin-bottom: 14px;
+      }
+      dialog .toolbar {
+        margin-top: 18px;
+      }
+      dialog form label {
+        display: block;
+        margin: 10px 0;
+      }
+      dialog input {
+        background: var(--bg);
+        border: 1px solid var(--line);
+        padding: 8px;
+        border-radius: 8px;
+        width: 100%;
+        margin-top: 5px;
+      }
+      .close {
+        font-size: 24px;
+        color: var(--soft);
+        line-height: 1.25;
+        padding: 0 6px;
+      }
+      footer {
+        margin: 20px 0 36px;
+        color: var(--soft);
+        font-size: 12px;
+      }
+      .key {
+        color: var(--mint);
+        background: #173630;
+        border-radius: 8px;
+        padding: 5px 8px;
+        white-space: nowrap;
+      }
+      .eventTitle {
+        font-weight: 600;
+      }
+      .detail {
+        padding: 12px;
+        background: var(--bg);
+        border-radius: 10px;
+        margin-bottom: 14px;
+      }
+      .detail p {
+        margin: 0;
+      }
+      #toast {
+        position: fixed;
+        bottom: 22px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: var(--mint);
+        color: #082821;
+        border-radius: 20px;
+        padding: 8px 18px;
+        box-shadow: 0 10px 35px #0004;
+        z-index: 10;
+        white-space: nowrap;
+      }
+      #toast:empty {
+        display: none;
+      }
+      @media (max-width: 970px) {
+        .header .shell {
+          gap: 22px;
+        }
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        .shell {
+          padding: 0 18px;
+        }
+        nav {
+          gap: 16px;
+        }
+        .number {
+          font-size: 36px;
+        }
+      }
+      @media (max-width: 740px) {
+        .header .shell {
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 0;
+          padding-top: 12px;
+        }
+        nav {
+          grid-row: 2;
+          grid-column: 1/-1;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        nav button {
+          height: 52px;
+          font-size: 14px;
+        }
+        .brand {
+          font-size: 15px;
+        }
+        .shell {
+          padding: 0 13px;
+        }
+        .head {
+          margin: 18px 0 13px;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        h1 {
+          font-size: 23px;
+        }
+        .head p {
+          font-size: 12px;
+        }
+        .metrics {
+          grid-template-columns: 1fr 1fr;
+          gap: 9px;
+          margin-bottom: 12px;
+        }
+        .two,
+        .columns {
+          grid-template-columns: 1fr;
+        }
+        .panel {
+          padding: 15px;
+        }
+        .stat {
+          padding: 12px;
+          border-radius: 12px;
+        }
+        .stat small,
+        .tag {
+          font-size: 11px;
+        }
+        .grid,
+        .stack,
+        .two {
+          gap: 12px;
+        }
+        .chart {
+          height: 196px;
+        }
+        .hero .pair {
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .tabs {
+          margin-bottom: 12px;
+        }
+        .tabs button {
+          padding: 6px 10px;
+        }
+        .btn,
+        select {
+          min-height: 40px;
+          padding: 6px 11px;
+        }
+        .line {
+          gap: 8px;
+        }
+        .feed button {
+          gap: 7px;
+          grid-template-columns: 50px 1fr auto;
+        }
+        .row {
+          gap: 8px;
+        }
+        .barrow {
+          grid-template-columns: 76px 1fr 58px;
+          gap: 10px;
+        }
+        .labels {
+          font-size: 11px;
+        }
+        .panel h2 {
+          font-size: 16px;
+        }
+        .number {
+          font-size: 34px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="shell">
+        <div class="brand">
+          <span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>QuantitativeTrade
+        </div>
+        <nav aria-label="市场观察" id="nav"></nav>
+        <span class="demo">交互原型 · 模拟数据</span>
+      </div>
+    </header>
+    <main class="shell" id="main"></main>
+    <div class="shell">
+      <footer>沪深 A 股 · 北京时间 · 所有行情、个股与 AI 内容均为演示。提醒设置仅在本次页面内有效。</footer>
+    </div>
+    <dialog id="dialog"></dialog>
+    <div id="toast" role="status"></div>
+    <script>
+      (function marketDesk() {
+        "use strict";
+        const select = (selector) => document.querySelector(selector);
+        const main = select("#main");
+        const dialog = select("#dialog");
+        const modules = ["市场情绪", "今日复盘", "异动提醒"];
+        const pages = [
+          ["情绪总览", "涨停与接力", "赚钱与亏钱", "竞价观察", "题材资金"],
+          ["盘面回顾", "连板天梯", "题材复盘", "策略验证", "风险与龙虎榜"],
+          ["全部", "未读", "自选", "情绪", "题材", "策略", "监管", "规则管理"],
+        ];
+        let section = 0;
+        let page = 0;
+        const scores = [
+          39, 35, 27, 31, 33, 38, 40, 42, 37, 43, 61, 63, 66, 71, 69, 64, 66, 72, 70, 75, 79, 74, 77, 75, 71,
+          70, 68, 69, 53, 54, 57, 53, 60, 61, 64, 69, 73, 68, 72, 77, 74, 71, 66, 71, 74, 79, 83, 80, 82,
+        ];
+        let cursor = scores.length - 1;
+        function clock(index) {
+          const elapsed = 570 + index * 5 + (index > 24 ? 90 : 0);
+          return (
+            String(Math.floor(elapsed / 60)).padStart(2, "0") + ":" + String(elapsed % 60).padStart(2, "0")
+          );
+        }
+        const stocks = [
+          [
+            "智造甲",
+            "机器人",
+            "强势反包",
+            "+9.98%",
+            "09:25 竞价强度 5.6%，10:20 收复昨高。收盘价达到日高的 99.7%，满足收盘条件。",
+          ],
+          [
+            "精工乙",
+            "机器人",
+            "弱转强反包",
+            "+6.12%",
+            "此前两日收阴。10:35 价格越过昨开，收盘低点反弹 8.6%，换手率 17.2%。",
+          ],
+          [
+            "算力丙",
+            "算力",
+            "深水反核",
+            "+4.68%",
+            "低开 8.3%，收盘低点反弹 14.2%，成交量为昨日 1.36 倍。深低开观察池单独跟踪。",
+          ],
+          [
+            "材料丁",
+            "新材料",
+            "竞价强度",
+            "−3.46%",
+            "竞价强度 4.1%，午后冲高回落。收盘低于成交均价 4.7%，列入失败样本。",
+          ],
+          [
+            "电力戊",
+            "电网设备",
+            "竞价强度",
+            "+2.20%",
+            "竞价强度 3.8%，日内高点回撤 1.2%，收盘高于均价 0.8%。",
+          ],
+        ];
+        const watch = new Set([0, 1]);
+        const events = [
+          [
+            "15:00",
+            "策略",
+            "深水反核收盘确认",
+            "算力丙 · 低点反弹 14.2%",
+            "昨日收阴，今日低开 8.3%，收盘涨幅 4.68%，距最高价 1.8%。前 20 日涨幅 36%，换手率 23%。",
+            2,
+          ],
+          [
+            "14:35",
+            "题材",
+            "机器人板块回流",
+            "5 分钟新增 3 只触板",
+            "板块上涨占比从 62% 增至 78%，贡献来自智造甲所在的机械零部件方向。",
+            0,
+          ],
+          [
+            "13:20",
+            "情绪",
+            "强转弱确认",
+            "5 分钟 69 → 53 分 · −0.41%",
+            "13:19、13:20 连续两次跌出强势区。此时开板增加，午后再度回升。",
+            null,
+          ],
+          [
+            "11:05",
+            "监管",
+            "异常波动观察",
+            "材料丁 · 待核实",
+            "演示场景缺少适用规则版本与基准序列，等待正式披露。",
+            3,
+          ],
+          [
+            "10:35",
+            "策略",
+            "弱转强反包候选",
+            "精工乙 · 收复昨日开盘价",
+            "盘中已满足价格条件，成交量和换手率继续观察。最终确认请查看收盘复盘。",
+            1,
+          ],
+          [
+            "10:20",
+            "情绪",
+            "弱转强确认",
+            "5 分钟 43 → 61 分 · +0.53%",
+            "10:19、10:20 连续两次离开弱势区，昨日涨停表现指数同步上行。",
+            null,
+          ],
+          [
+            "09:25",
+            "竞价",
+            "竞价资金强度靠前",
+            "智造甲 · 5.6%",
+            "撮合成交额 2800 万元，上一有效交易日成交额 5 亿元，开盘涨幅 2.1%。",
+            0,
+          ],
+        ];
+        const read = new Set([3, 5, 6]);
+        const rules = [
+          {
+            name: "情绪反转",
+            group: "情绪",
+            factor: "5 分钟分数变化",
+            value: 15,
+            unit: "分",
+            note: "价格同向变化至少 0.30%，连续两分钟确认",
+            enabled: true,
+          },
+          {
+            name: "竞价资金强度",
+            group: "竞价",
+            factor: "竞价成交额占上日比例",
+            value: 3,
+            unit: "%",
+            note: "只在竞价结束后检查自选",
+            enabled: true,
+          },
+          {
+            name: "快速拉升",
+            group: "价格",
+            factor: "3 分钟涨幅",
+            value: 3,
+            unit: "%",
+            note: "同一标的 10 分钟内合并",
+            enabled: true,
+          },
+          {
+            name: "一分钟放量",
+            group: "成交",
+            factor: "相对前 5 分钟均额",
+            value: 3,
+            unit: "倍",
+            note: "按成交额比较，至少 1000 万元",
+            enabled: false,
+          },
+          {
+            name: "题材联动",
+            group: "题材",
+            factor: "5 分钟内新增触板",
+            value: 3,
+            unit: "只",
+            note: "同一题材合并提醒",
+            enabled: true,
+          },
+          {
+            name: "深水反核",
+            group: "策略",
+            factor: "低点反弹幅度",
+            value: 12,
+            unit: "%",
+            note: "单独观察深低开，收盘复核",
+            enabled: true,
+          },
+        ];
+        const metricText = [
+          "昨日涨停表现指数现值相对昨收。盘中承接要另看相对 09:30 的变化。",
+          "当日有报价的 5,000 只股票中，3,175 只上涨，125 只平盘，1,700 只下跌。",
+          "截至收盘 90 只曾触板，其中 72 只封住、18 只开板，开板率为 20%。",
+          "收盘价高于当日成交均价的股票，合计成交额占有效样本成交额的 65.2%。",
+        ];
+        const button = (label, action, style = "btn") =>
+          `<button class="${style}" data-go="${action}">${label}</button>`;
+        function panel(name, body, extra = "", classes = "") {
+          return `<section class="panel ${classes}"><div class="pair"><h2>${name}</h2>${extra}</div>${body}</section>`;
+        }
+        function tabs() {
+          return `<div class="tabs">${pages[section].map((name, index) => button(name, "page:" + index, page === index ? "chosen" : "")).join("")}</div>`;
+        }
+        function rows(items) {
+          return `<div class="rows">${items
+            .map(([name, detail, last, action]) => {
+              const inside = `<strong>${name}</strong><small>${detail}</small><span>${last}</span>`;
+              return action ? button(inside, action, "row") : `<div class="row">${inside}</div>`;
+            })
+            .join("")}</div>`;
+        }
+        function stockList(indices) {
+          return rows(
+            indices.map((index) => {
+              const [name, theme, strategy, change] = stocks[index];
+              return [
+                name,
+                theme + " · " + strategy,
+                `<b class="${index === 3 ? "fall" : "rise"}">${change}</b>`,
+                "stock:" + index,
+              ];
+            }),
+          );
+        }
+        function bars(data) {
+          return data
+            .map(
+              ([name, num, label, tone]) =>
+                `<div class="barrow"><span>${name}</span><div class="track"><span style="width:${num}%;background:var(--${tone})"></span></div><strong>${label}</strong></div>`,
+            )
+            .join("");
+        }
+        function ai(copy, action = "section:1", label = "查看复盘") {
+          return panel(
+            "AI 观察 · 示例",
+            `<p>${copy}</p>${button(label + " →", action, "link")}`,
+            "",
+            "insight",
+          );
+        }
+        function feed(filter = "全部", limit = events.length) {
+          const list = events
+            .map((event, index) => ({ event, index }))
+            .filter(({ event, index }) => {
+              if (filter === "未读") return !read.has(index);
+              if (filter === "自选") return watch.has(event[5]);
+              return filter === "全部" || filter === event[1];
+            });
+          if (!list.length) return '<p class="empty">当前筛选下没有提醒</p>';
+          return `<div class="feed">${list
+            .slice(0, limit)
+            .map(({ event, index }) =>
+              button(
+                `<time><i class="mark ${read.has(index) ? "off" : ""}"></i>${event[0]}</time><span class="eventTitle">${event[2]}<small>${event[3]}</small></span><span class="tag ${event[1] === "监管" ? "gold" : "blue"}">${event[1]}</span>`,
+                "event:" + index,
+                "",
+              ),
+            )
+            .join("")}</div>`;
+        }
+        function metrics() {
+          const cards = [
+            ["昨日涨停表现", "+2.56%", "较开盘 +1.72%", "rise"],
+            ["上涨占比", "63.5%", "3,175 / 5,000 只", "rise"],
+            ["涨停 / 跌停", "72 / 6", "开板率 20.0%", ""],
+            ["均价上方成交额", "65.2%", "加权偏离 +0.54%", "rise"],
+          ];
+          return `<div class="metrics">${cards.map(([label, value, detail, tone], index) => button(`<span>${label}</span><strong class="${tone}">${value}</strong><small>${detail}</small>`, "metric:" + index, "stat")).join("")}</div>`;
+        }
+        function chart() {
+          return panel(
+            "短线情绪 · 883900",
+            `<div class="pair"><div class="line"><strong class="number" id="score"></strong><span class="grade" id="grade"></span></div><strong id="delta"></strong></div><div class="chart"><canvas id="curve" aria-label="短线情绪分时走势"></canvas></div><div class="labels"><span>09:30</span><span>10:30</span><span>11:30 / 13:00</span><span>14:00</span><span>15:00</span></div><input id="cursor" aria-label="查看时点" class="range" type="range" min="0" max="48" value="${cursor}"><div class="pair wrap"><span id="moment" class="dim"></span><div class="line">${button("10:20 弱转强", "seek:10", "link")}${button("13:20 强转弱", "seek:28", "link")}</div></div>`,
+            button("评分口径", "scoring", "link"),
+            "hero",
+          );
+        }
+        function breadth() {
+          return panel(
+            "涨跌分布",
+            `<div class="track"><span style="width:63.5%;background:var(--rise)"></span><span style="width:2.5%;background:var(--soft)"></span><span style="width:34%;background:var(--fall)"></span></div><div class="labels"><b class="rise">上涨 3,175</b><span>平盘 125</span><b class="fall">下跌 1,700</b></div>`,
+            button("查看赚钱效应 →", "page:2", "link"),
+          );
+        }
+        function ladder() {
+          return panel(
+            "连板天梯",
+            bars([
+              ["五板", 4, "1 只", "gold"],
+              ["四板", 7, "2 只", "rise"],
+              ["三板", 14, "4 只", "rise"],
+              ["二板", 28, "9 只", "rise"],
+              ["首板", 100, "56 只", "blue"],
+            ]) + `<p class="dim">昨日首板 45 只，今日晋级 9 只，晋级率 20%。</p>`,
+          );
+        }
+        function themes() {
+          return panel(
+            "题材扩散",
+            bars([
+              ["机器人", 78, "78%", "rise"],
+              ["算力", 67, "67%", "rise"],
+              ["电网设备", 54, "54%", "rise"],
+              ["新材料", 36, "36%", "fall"],
+            ]) + `<p class="dim">按题材内上涨家数占比排序，同一股票可属于多个题材。</p>`,
+          );
+        }
+        function market() {
+          if (page === 0)
+            return `${metrics()}<div class="grid"><div class="stack">${chart()}${breadth()}</div><div class="stack">${panel("异动时间线", feed("全部", 4), button("全部提醒 →", "section:2", "link"))}${ai("午后短线情绪在 13:20 转弱，尾盘机器人题材回流。收盘强度恢复，隔日留意昨日强股开盘后的承接。")}</div></div>`;
+          if (page === 1)
+            return `<div class="two">${ladder()}${panel(
+              "封板质量",
+              rows([
+                ["触及涨停", "全日去重", "90 只"],
+                ["收盘封板", "含回封", "72 只"],
+                ["收盘炸板", "占触板 20%", "18 只"],
+                ["曾经开板", "当日去重", "30 只"],
+                ["最终回封", "回封率 40%", "12 只"],
+              ]),
+            )}</div>`;
+          if (page === 2)
+            return `<div class="two">${panel(
+              "昨日强股今日表现",
+              bars([
+                ["昨日连板", 65, "+3.1%", "rise"],
+                ["昨日涨停", 52, "+2.4%", "rise"],
+                ["昨日炸板", 28, "−1.2%", "fall"],
+              ]) + "<small>分组收益率中位数 · 锚定昨日收盘名单</small>",
+            )}${panel(
+              "亏钱效应",
+              rows([
+                ["高点回撤", "回落 ≥8% 且收跌", "32 只"],
+                ["跌停", "有效封住", "6 只"],
+                ["昨日连板", "今日收跌", "4 只"],
+                ["材料丁", "失败样本", "−3.46%", "stock:3"],
+              ]),
+            )}</div>`;
+          if (page === 3)
+            return `<div class="two">${panel(
+              "次日弱转强 · 自选分组",
+              "<p>盘后筛选此前 5 日内有涨停、当日炸板、市值超过 300 亿的股票。勾选后批量加入自选分组。</p>" +
+                rows([["智造甲", "09:20 → 09:25 抬升 0.8%", "强度 5.6%", "stock:0"]]) +
+                "<small>抬升 ≥ 0.5% 且强度 ≥ 1% 确认。盘中按组查看异动，收盘对照触发价。</small>",
+            )}${panel(
+              "普通竞价榜",
+              rows([
+                ["智造甲", "高开 2.1%", "5.6%", "stock:0"],
+                ["材料丁", "低开 0.8%", "4.1%", "stock:3"],
+                ["电力戊", "高开 1.2%", "3.8%", "stock:4"],
+              ]) + "<small>按竞价成交额 ÷ 上一有效日成交额降序</small>",
+            )}${panel("深低开观察池", rows([["算力丙", "主板 · 昨日收阴", "−8.3%", "stock:2"]]) + "<p>低开至少 7% 独立观察。日内反弹、量能与收盘位置在收盘后统一复核。</p>")}</div>`;
+          return `<div class="two">${themes()}${panel(
+            "成交额与集中度",
+            rows([
+              ["机器人", "前 3 只占 32%", "1,286 亿"],
+              ["算力", "前 3 只占 46%", "992 亿"],
+              ["电网设备", "前 3 只占 38%", "582 亿"],
+              ["新材料", "前 3 只占 53%", "358 亿"],
+            ]),
+          )}${panel("代表股", stockList([0, 1, 2, 4, 3]))}${ai("机器人上涨覆盖面较广。算力的成交更集中，观察前排走弱时其余成分是否跟随。")}</div>`;
+        }
+        function review() {
+          const evidence = panel("盘中证据", feed(), button("打开提醒", "section:2", "link"));
+          if (page === 0)
+            return `<div class="grid"><div class="stack">${ai("10:20 昨日涨停股出现修复，13:20 再次转弱。14:35 机器人新增 3 只触板。收盘上涨占比 63.5%，仍有 32 只股票从高点回落至少 8% 且收跌。", "page:3", "核对我的策略")}${panel(
+              "明日验证",
+              rows([
+                ["09:25", "观察昨日连板竞价溢价", "竞价榜 →", "auction"],
+                ["09:45", "核对修复是否延续", "看评分 →", "seek:10"],
+                ["收盘后", "追踪失败样本", "材料丁 →", "stock:3"],
+              ]),
+            )}${panel("观察名单", stockList([...watch]) || '<p class="empty">可从证据详情加入观察</p>')}</div>${evidence}</div>`;
+          if (page === 1)
+            return `<div class="two">${ladder()}${panel(
+              "首封与回封样例",
+              rows([
+                ["智造甲", "10:42 首封 · 14:34 回封", "二板", "stock:0"],
+                ["机器人", "当日最高高度", "五板"],
+                ["算力", "当日最高高度", "三板"],
+                ["电网设备", "当日最高高度", "二板"],
+              ]),
+            )}</div>`;
+          if (page === 2)
+            return `<div class="two">${themes()}${panel("题材核心与补涨观察", stockList([0, 1, 2, 4]))}</div>`;
+          if (page === 3)
+            return `<div class="two">${panel("今日候选 · 收盘涨跌幅", stockList([0, 1, 2, 3, 4]))}${panel(
+              "收盘复核",
+              rows([
+                ["强势反包", "智造甲", "已确认", "stock:0"],
+                ["弱转强反包", "精工乙", "已确认", "stock:1"],
+                ["深水反核", "算力丙", "已确认", "stock:2"],
+                ["竞价强度", "材料丁", "收跌", "stock:3"],
+              ]) + '<p class="dim">日涨跌幅仅作行情参照。盘后确认的信号在下一交易日记录可成交表现。</p>',
+            )}</div>`;
+          return `<div class="two">${panel("风险回顾", feed("监管") + stockList([3]))}${panel("龙虎榜披露", '<p class="gold">待交易所披露</p><p>披露后展示上榜原因、统计区间、席位净额、公告时间及原文。缺失值保留为空。</p>')}</div>`;
+        }
+        function rulesList() {
+          return panel(
+            "提醒规则",
+            rules
+              .map(
+                (rule, index) =>
+                  `<div class="pair rule"><div><h3>${rule.name}</h3><small>${rule.factor} ≥ ${rule.value}${rule.unit} · ${rule.note}</small></div><div class="line">${button("编辑", "edit:" + index, "link")}<button class="switch" data-go="toggle:${index}" aria-label="${rule.name}" role="switch" aria-checked="${rule.enabled}"></button></div></div>`,
+              )
+              .join(""),
+          );
+        }
+        function inbox() {
+          if (page === 7) return rulesList();
+          return `<div class="grid">${panel("提醒记录", feed(pages[2][page]), button("全部已读", "read", "link"))}<div class="stack">${panel("我的观察", stockList([...watch]) || '<p class="empty">尚未加入观察</p>')}${panel("提醒设置", `<p>已开启 ${rules.filter((rule) => rule.enabled).length} 条规则。模拟修改仅影响本次演示的规则设置，已生成的记录继续保留。</p>`, button("管理规则 →", "page:7", "link"))}</div></div>`;
+        }
+        function render() {
+          const unread = events.length - read.size;
+          select("#nav").innerHTML = modules
+            .map((label, index) =>
+              button(
+                label + (index === 2 && unread ? `<span class="badge">${unread}</span>` : ""),
+                "section:" + index,
+                section === index ? "chosen" : "",
+              ),
+            )
+            .join("");
+          const action =
+            section === 0
+              ? button("回看转折", "seek:10")
+              : section === 1
+                ? button("策略验证", "page:3")
+                : button("管理规则", "page:7");
+          const body = [market, review, inbox][section]();
+          main.innerHTML = `<div class="head"><div><h1>${modules[section]}</h1><p>12 月 29 日 · ${section === 0 ? "收盘快照 15:00 · 情绪曲线可回看" : section === 1 ? "盘后复核 · 16:00" : "当日记录 · " + unread + " 条未读"}</p></div>${action}</div>${tabs()}${body}`;
+          const chosen = select(".tabs .chosen");
+          chosen.parentElement.scrollLeft = Math.max(
+            0,
+            chosen.offsetLeft - chosen.parentElement.offsetLeft - 100,
+          );
+          if (select("#curve")) bindCurve();
+        }
+        function paint() {
+          const canvas = select("#curve");
+          if (!canvas) return;
+          const width = canvas.clientWidth;
+          const height = canvas.clientHeight;
+          const ratio = window.devicePixelRatio || 1;
+          canvas.width = width * ratio;
+          canvas.height = height * ratio;
+          const context = canvas.getContext("2d");
+          context.scale(ratio, ratio);
+          const left = 30;
+          const right = width - 8;
+          const bottom = height - 8;
+          const pointX = (index) => left + ((right - left) * index) / 48;
+          const pointY = (value) => bottom - ((bottom - 12) * value) / 100;
+          context.font = "11px Inter, sans-serif";
+          for (const value of [100, 80, 65, 45, 30, 0]) {
+            context.fillStyle = "#98a9bf";
+            context.fillText(value, 0, pointY(value) + 4);
+            context.fillStyle = "#334050";
+            context.fillRect(left, pointY(value), right - left, 1);
+          }
+          const fill = context.createLinearGradient(0, 0, 0, bottom);
+          fill.addColorStop(0, "#58e0c24d");
+          fill.addColorStop(1, "#58e0c200");
+          context.beginPath();
+          scores.forEach((value, index) => context.lineTo(pointX(index), pointY(value)));
+          context.strokeStyle = "#58e0c2";
+          context.lineWidth = 2.6;
+          context.lineJoin = "round";
+          context.stroke();
+          context.lineTo(right, bottom);
+          context.lineTo(left, bottom);
+          context.closePath();
+          context.fillStyle = fill;
+          context.fill();
+          for (const index of [10, 28, cursor]) {
+            const color = index === cursor ? "#eef7ff" : index === 10 ? "#ff808a" : "#f9be77";
+            const xpos = pointX(index);
+            const ypos = pointY(scores[index]);
+            context.fillStyle = color;
+            if (index === cursor) context.fillRect(xpos, 12, 1, bottom - 12);
+            else
+              context.fillText(
+                index === 10 ? "弱转强" : "强转弱",
+                xpos - 16,
+                index === 10 ? ypos - 16 : ypos + 23,
+              );
+            context.beginPath();
+            context.arc(xpos, ypos, 5, 0, 2 * Math.PI);
+            context.fill();
+          }
+          const value = scores[cursor];
+          const delta = value - scores[cursor - 1];
+          select("#score").textContent = value + " 分";
+          select("#grade").textContent = ["冰点", "退潮", "分化", "强势", "高潮"][
+            [30, 45, 65, 80].filter((min) => value >= min).length
+          ];
+          select("#delta").textContent =
+            cursor === 0 || cursor === 25
+              ? "近 5 分钟缺数据"
+              : `近 5 分钟 ${delta >= 0 ? "+" : ""}${delta} 分`;
+          select("#delta").className = cursor !== 25 && cursor !== 0 ? (delta > 0 ? "rise" : "fall") : "dim";
+          select("#moment").textContent = "选中 " + clock(cursor);
+          select("#cursor").value = cursor;
+        }
+        function bindCurve() {
+          select("#cursor").oninput = (event) => {
+            cursor = Number(event.target.value);
+            paint();
+          };
+          select("#curve").onclick = (event) => {
+            cursor = Math.max(
+              0,
+              Math.min(48, Math.round(((event.offsetX - 30) * 48) / (event.target.clientWidth - 38))),
+            );
+            paint();
+          };
+          paint();
+        }
+        function show(title, body) {
+          dialog.innerHTML = `<div class="pair"><h2>${title}</h2>${button("×", "close", "close")}</div>${body}`;
+          if (!dialog.open) dialog.showModal();
+        }
+        let toastTimer;
+        function notify(message) {
+          clearTimeout(toastTimer);
+          select("#toast").textContent = message;
+          toastTimer = setTimeout(() => (select("#toast").textContent = ""), 2100);
+        }
+        function navigate(target, subpage = 0) {
+          dialog.close();
+          section = target;
+          page = subpage;
+          render();
+          window.scrollTo(0, 0);
+        }
+        document.addEventListener("click", (event) => {
+          const control = event.target.closest("[data-go]");
+          if (!control) return;
+          const [action, raw] = control.dataset.go.split(":");
+          const index = Number(raw);
+          switch (action) {
+            case "section":
+              navigate(index);
+              break;
+            case "page":
+              navigate(section, index);
+              break;
+            case "auction":
+              navigate(0, 3);
+              break;
+            case "seek":
+              cursor = index;
+              navigate(0);
+              select("#curve").scrollIntoView({ block: "center" });
+              break;
+            case "close":
+              dialog.close();
+              break;
+            case "metric":
+              show(
+                "指标口径",
+                `<p>${metricText[index]}</p>${button("查看明细", "page:" + [0, 2, 1, 2][index], "btn primary")}`,
+              );
+              break;
+            case "scoring":
+              show(
+                "短线情绪评分",
+                `<p>以同花顺昨日涨停表现指数为基础，50 分起算，涨跌幅单位为百分点。</p>${rows([
+                  ["昨收溢价", "系数 5", "±20 分"],
+                  ["开盘后变化", "系数 10", "±20 分"],
+                  ["5 分钟动量", "系数 20", "±10 分"],
+                  ["高点回撤", "系数 5", "最多扣 10 分"],
+                ])}<p>分档起点依次为 30、45、65、80。连续两分钟各自与 5 分钟前比较，达到分差与涨跌幅门槛并跨出强势或弱势区间，才记录反转。</p>`,
+              );
+              break;
+            case "event": {
+              const [time, kind, name, detail, body, stock] = events[index];
+              read.add(index);
+              render();
+              const next =
+                stock === null
+                  ? button("回看情绪", "seek:" + (index === 5 ? 10 : 28), "btn primary")
+                  : button("查看个股", "stock:" + stock, "btn primary");
+              show(
+                name,
+                `<p class="dim">${time} · ${kind} · 已读</p><div class="detail">${detail}</div><p>${body}</p><div class="toolbar">${next}${button("查看复盘", "section:1")}</div>`,
+              );
+              break;
+            }
+            case "stock": {
+              const [name, theme, strategy, change, description] = stocks[index];
+              show(
+                name + " · " + change,
+                `<p class="dim">${theme} · ${strategy}</p><p>${description}</p><div class="toolbar">${button(watch.has(index) ? "移出观察" : "加入观察", "watch:" + index, "btn primary")}${button("复核策略", "review")}</div>`,
+              );
+              break;
+            }
+            case "watch": {
+              if (watch.has(index)) watch.delete(index);
+              else watch.add(index);
+              dialog.close();
+              render();
+              notify(watch.has(index) ? "已加入观察" : "已移出观察");
+              break;
+            }
+            case "review":
+              navigate(1, 3);
+              break;
+            case "read":
+              events.forEach((item, position) => read.add(position));
+              render();
+              notify("当日提醒已全部标为已读");
+              break;
+            case "toggle":
+              rules[index].enabled = !rules[index].enabled;
+              render();
+              break;
+            case "edit": {
+              const rule = rules[index];
+              const integral = ["分", "只"].includes(rule.unit);
+              show(
+                "编辑" + rule.name,
+                `<form id="ruleForm"><p>${rule.note}</p><label>${rule.factor}（${rule.unit}）<input id="factor" type="number" required min="${integral ? 1 : 0.1}" max="100" step="${integral ? 1 : 0.1}" value="${rule.value}"></label><div class="toolbar"><button class="btn primary" type="submit">保存规则</button><small>本次演示生效</small></div></form>`,
+              );
+              select("#ruleForm").onsubmit = (submit) => {
+                submit.preventDefault();
+                rule.value = Number(select("#factor").value);
+                dialog.close();
+                render();
+                notify("规则已更新");
+              };
+              break;
+            }
+          }
+        });
+        window.addEventListener("resize", paint);
+        render();
+      })();
+    </script>
+  </body>
+</html>

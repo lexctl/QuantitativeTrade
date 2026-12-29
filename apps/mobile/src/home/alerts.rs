@@ -46,6 +46,16 @@ impl State {
         });
     }
 
+    pub(crate) fn read(self, session: Session, id: i64) {
+        self.change(session, async move {
+            session.server.get().post(&format!("/market/events/{id}/ack"), serde_json::json!({})).await
+        });
+    }
+
+    pub(crate) fn unread(self, id: i64) -> bool {
+        self.inbox.with(|inbox| inbox.events.iter().any(|event| event.id == id))
+    }
+
     fn monitor(self, key: Option<(i64, i64)>) -> Option<Monitor> {
         self.inbox.with(|inbox| {
             inbox
@@ -265,6 +275,16 @@ pub(super) fn watch(session: Session) {
 pub(super) fn banner(session: Session) -> impl IntoElement {
     let state = session.alerts;
     view()
+        .child(each(
+            move || state.inbox.with(|inbox| inbox.events.first().cloned().into_iter().collect::<Vec<_>>()),
+            |event| event.id,
+            move |event, _| {
+                let item = event.get_untracked();
+                view().bg(RAISED).p_3().flex_row().items_center().gap_2()
+                    .child(text(format!("{} · {} · {}", item.time, item.name, item.reason)).flex_1().text_color(AMBER))
+                    .child(secondary("已读", state.busy, move || state.read(session, item.id)))
+            },
+        ))
         .child(when(
             move || state.offline.get() || state.message.with(|msg| !msg.is_empty()),
             move || {

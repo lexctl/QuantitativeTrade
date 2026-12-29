@@ -1,16 +1,27 @@
 use super::*;
-use crate::server::{TickPoint, TickSeries};
+use crate::server::TickSeries;
 use chrono::NaiveDate;
 
 #[derive(Clone, Copy)]
-struct Replay {
-    series: Signal<TickSeries>,
-    playing: Signal<bool>,
-    cursor: Signal<usize>,
-    task: Task,
+pub(super) struct Replay {
+    pub(super) series: Signal<TickSeries>,
+    pub(super) active: Signal<bool>,
+    pub(super) playing: Signal<bool>,
+    pub(super) cursor: Signal<usize>,
+    pub(super) task: Task,
 }
 
 impl Replay {
+    pub(super) fn new() -> Self {
+        Self {
+            series: signal(TickSeries::default()),
+            active: signal(false),
+            playing: signal(false),
+            cursor: signal(0),
+            task: Task::new(),
+        }
+    }
+
     fn load(self, session: Session, state: State, date: Option<NaiveDate>) {
         if self.task.busy.get_untracked() {
             return;
@@ -18,6 +29,7 @@ impl Replay {
         let Some(instrument) = state.detail.get_untracked() else {
             return;
         };
+        self.playing.set(false);
         self.task.busy.set(true);
         self.task.message.set("读取快照…".into());
         spawn(async move {
@@ -28,7 +40,7 @@ impl Replay {
                 .await;
             match result {
                 Ok(series) => {
-                    self.playing.set(false);
+                    self.active.set(date.is_some() && !series.points.is_empty());
                     self.cursor.set(series.points.len());
                     self.task.message.set(if series.points.is_empty() {
                         "暂无快照，加入自选后盘中开始积累".into()
@@ -62,14 +74,7 @@ impl Replay {
     }
 }
 
-pub(super) fn panel(session: Session, state: State) -> impl IntoElement {
-    let replay = Replay {
-        series: signal(TickSeries::default()),
-        playing: signal(false),
-        cursor: signal(0),
-        task: Task::new(),
-    };
-    let width = signal(0.0f32);
+pub(super) fn panel(session: Session, state: State, replay: Replay) -> impl IntoElement {
     let decimals = state.detail.with_untracked(|item| {
         item.as_ref()
             .map(|item| symbol_decimals(&item.symbol))
@@ -99,7 +104,7 @@ pub(super) fn panel(session: Session, state: State) -> impl IntoElement {
                     && replay.cursor.get_untracked() == series.points.len()
             });
             if latest
-                && !replay.playing.get_untracked()
+                && !replay.active.get_untracked()
                 && now.weekday().number_from_monday() <= 5
                 && matches!(now.hour()*60+now.minute(),570..=690|780..=900)
             {
@@ -152,21 +157,10 @@ pub(super) fn panel(session: Session, state: State) -> impl IntoElement {
                             .tabular_nums()
                             .text_color(MINT),
                         )
-                        .child(
-                            canvas(move || {
-                                replay.series.with(|series| {
-                                    draw(&series.points, replay.cursor.get(), width.get())
-                                })
-                            })
-                            .test_id("tick-chart")
-                            .role(AccessibilityRole::Image)
-                            .label("分时价格")
-                            .w_full()
-                            .h(px(128.0))
-                            .on_layout(
-                                move |bounds: &Bounds<Points>| width.set(bounds.size.width.0),
-                            ),
-                        )
+                        .child(when(
+                            move || state.period.get() != chart::INTRADAY,
+                            move || super::intraday::plot(state, replay, true),
+                        ))
                         .child(
                             view()
                                 .flex_row()
@@ -191,6 +185,7 @@ pub(super) fn panel(session: Session, state: State) -> impl IntoElement {
                                             {
                                                 replay.cursor.set(1);
                                             }
+                                            replay.active.set(true);
                                             replay.playing.update(|playing| *playing = !*playing);
                                         })
                                         .child(
@@ -222,43 +217,4 @@ pub(super) fn panel(session: Session, state: State) -> impl IntoElement {
                 replay.load(session, state, None)
             })),
     )
-}
-
-fn draw(points: &[TickPoint], count: usize, width: f32) -> Painter {
-    let mut painter = Painter::new();
-    let Some(first) = points.first() else {
-        return painter;
-    };
-    let end = count.min(points.len());
-    let mut high = first.price;
-    let mut low = first.price;
-    for point in &points[..end] {
-        high = high.max(point.price);
-        low = low.min(point.price);
-    }
-    let offset = |point: &TickPoint| {
-        let seconds = point.time.num_seconds_from_midnight();
-        seconds.saturating_sub(if seconds >= 13 * 3600 {
-            11 * 3600
-        } else {
-            9 * 3600 + 1800
-        })
-    };
-    let start = offset(first);
-    let span = offset(points.last().unwrap()).saturating_sub(start).max(1);
-    painter = painter.stroke_color(MINT).line_width(1.5).begin_path();
-    for (index, point) in points[..end].iter().enumerate() {
-        let left = 2.0 + offset(point).saturating_sub(start) as f32 / span as f32 * (width - 4.0);
-        let top = if high == low {
-            64.0
-        } else {
-            6.0 + 116.0 * ((high - point.price) / (high - low)) as f32
-        };
-        if index == 0 || (point.time - points[index - 1].time).num_seconds() > 9 {
-            painter = painter.move_to(left, top).line_to(left + 1.0, top);
-        } else {
-            painter = painter.line_to(left, top);
-        }
-    }
-    painter.stroke()
 }

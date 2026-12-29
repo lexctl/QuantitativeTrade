@@ -3,6 +3,9 @@ pub(crate) mod reviews;
 mod screen_drafts;
 mod sentiment;
 pub(crate) mod auction;
+mod auction_reversal;
+mod groups;
+mod pulse;
 pub(crate) mod briefing;
 
 use std::{
@@ -90,6 +93,17 @@ CREATE TABLE IF NOT EXISTS auction_quotes (
     name TEXT NOT NULL, change_pct REAL NOT NULL, amount REAL NOT NULL,
     baseline TEXT, previous_amount REAL, PRIMARY KEY(date, symbol)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS auction_reversals (
+    date TEXT PRIMARY KEY, session TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS market_index (
+    date TEXT PRIMARY KEY, time TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS market_events (
+    id INTEGER PRIMARY KEY, date TEXT NOT NULL, time TEXT NOT NULL,
+    symbol TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT NOT NULL,
+    price REAL, close REAL, unread INTEGER NOT NULL, UNIQUE(date,symbol,kind,time)
+);
 CREATE TABLE IF NOT EXISTS ai_runs (
     id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, request TEXT NOT NULL,
     current TEXT, model TEXT NOT NULL, status TEXT NOT NULL,
@@ -384,6 +398,7 @@ impl Store {
         let mut db = self.lock();
         let tx = db.transaction()?;
         tx.execute("DELETE FROM screen_rows", [])?;
+        tx.execute("DELETE FROM meta WHERE key='auction_reversal_pool'", [])?;
         {
             let mut insert = tx.prepare("INSERT INTO screen_rows VALUES (?1, ?2, ?3)")?;
             for row in rows {
@@ -391,23 +406,32 @@ impl Store {
                 insert.execute(params![date.to_string(), row.symbol, json])?;
             }
         }
+        pulse::settle(&tx, date)?;
         tx.commit()
     }
 
-    pub(crate) fn add_reclaims(&self,date:NaiveDate,rows:&mut [ScreenRow])->Result<()> {
-        use quant_core::{adjust::adjustments,series::Series,strategy::Evaluator,symbol::is_etf,template};
-        for row in rows.iter_mut().filter(|row|row.change >= 4.99 && !is_etf(&row.symbol)) {
-            let Some(history)=self.history(&row.symbol)? else {continue};
-            let end=history.bars.partition_point(|bar|bar.date<=date);
-            let bars=&history.bars[end.saturating_sub(20)..end];
-            if bars.len()<20 || bars.last().is_none_or(|bar|bar.date!=date) {continue;}
-            let Ok(factors)=adjustments(bars,&history.factors) else {continue};
-            let series=Series::new(bars,&factors);
-            let spec=template::reclaim(&row.symbol);
-            let evaluator=Evaluator::new(&spec,&series).expect("valid reclaim template");
-            let today=series.len()-1;
-            if evaluator.eval(&spec.entry,today)==Some(true) {
-                row.technicals.reclaim=Some((series.close[today]/series.high[today-1]-1.0)*100.0);
+    pub(crate) fn add_reclaims(&self, date: NaiveDate, rows: &mut [ScreenRow], include_reversals: bool) -> Result<()> {
+        use quant_core::{adjust::adjustments, series::Series, strategy::Evaluator, symbol::is_etf, template};
+        let min_change = if include_reversals { 3.0 } else { 4.99 };
+        for row in rows.iter_mut().filter(|row| row.change >= min_change && !is_etf(&row.symbol)) {
+            let Some(history) = self.history(&row.symbol)? else { continue };
+            let end = history.bars.partition_point(|bar| bar.date <= date);
+            let bars = &history.bars[end.saturating_sub(20)..end];
+            if bars.len() < 20 || bars.last().is_none_or(|bar| bar.date != date) {
+                continue;
+            }
+            let Ok(factors) = adjustments(bars, &history.factors) else { continue };
+            let series = Series::new(bars, &factors);
+            if include_reversals {
+                row.technicals.weak_reclaim = row.weak_reclaim(&series);
+                row.technicals.deep_reversal = row.deep_reversal(&series);
+            }
+            if row.change < 4.99 { continue; }
+            let spec = template::reclaim(&row.symbol);
+            let evaluator = Evaluator::new(&spec, &series).expect("valid reclaim template");
+            let today = series.len() - 1;
+            if evaluator.eval(&spec.entry, today) == Some(true) {
+                row.technicals.reclaim = Some((series.close[today] / series.high[today - 1] - 1.0) * 100.0);
             }
         }
         Ok(())
@@ -472,6 +496,7 @@ impl Store {
                 params![symbol, position as i64],
             )?;
         }
+        groups::prune(&tx)?;
         tx.commit()
     }
 

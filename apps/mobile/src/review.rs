@@ -233,6 +233,7 @@ fn content(state: State, snapshot: Snapshot, review: Option<Review>) -> impl Int
         .gap_3()
         .pb_4()
         .child(muted(format!("{date} · 收盘快照")))
+        .child(crate::market::pulse::panel(state.session, None, Some(date)))
         .child(card(
             view()
                 .gap_3()

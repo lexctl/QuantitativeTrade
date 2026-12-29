@@ -10,6 +10,7 @@ use crate::store::alerts::{Alert, Monitor, PriceWatch, Trigger};
 pub(super) struct Inbox {
     monitors: Vec<Monitor>,
     alerts: Vec<Alert>,
+    events: Vec<quant_core::watch::Event>,
     price_watches: Vec<PriceWatch>,
 }
 
@@ -24,6 +25,7 @@ pub(super) async fn list(State(services): Shared) -> Reply<Inbox> {
     Ok(Json(Inbox {
         monitors: services.store.monitors()?,
         alerts: services.store.unread_alerts()?,
+        events: services.store.unread_events(beijing(unix_now()).date())?,
         price_watches: services.store.price_watches()?,
     }))
 }
@@ -105,10 +107,17 @@ pub(super) async fn ack(State(services): Shared, Path(id): Path<i64>) -> Reply<I
     list(State(services)).await
 }
 
+pub(super) async fn read_event(State(services): Shared, Path(id): Path<i64>) -> Reply<Inbox> {
+    services.store.read_event(id)?;
+    services.changes.send_replace(());
+    list(State(services)).await
+}
+
 pub(super) fn start(weak: Weak<Services>) {
     let prices = weak.clone();
     tokio::spawn(async move {
         let mut clock = tokio::time::interval(Duration::from_secs(3));
+        let mut tracker = pulse::Tracker::default();
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             clock.tick().await;
@@ -122,7 +131,7 @@ pub(super) fn start(weak: Weak<Services>) {
                 eprintln!("auction: {error}");
             }
             if trading(now)
-                && let Err(error) = scan_prices(&services).await
+                && let Err(error) = scan_prices(&services, &mut tracker).await
             {
                 eprintln!("price alerts: {error}");
             }
@@ -168,11 +177,12 @@ async fn scan_auction(services: &Services, date: NaiveDate) -> rusqlite::Result<
     Ok(())
 }
 
-async fn scan_prices(services: &Services) -> rusqlite::Result<()> {
+async fn scan_prices(services: &Services, tracker: &mut pulse::Tracker) -> rusqlite::Result<()> {
     let watches = services.store.price_watches()?;
     let mut symbols: Vec<_> = watches.iter().map(|watch| watch.symbol.clone()).collect();
+    let watchlist = services.store.watchlist()?;
+    symbols.extend(watchlist.iter().cloned());
     if services.ticks.is_some() {
-        symbols.extend(services.store.watchlist()?);
         symbols.extend(
             services
                 .store
@@ -211,6 +221,7 @@ async fn scan_prices(services: &Services) -> rusqlite::Result<()> {
                 .map(|quote| (quote, now)),
         );
     }
+    tracker.scan(services, &watchlist, &samples)?;
     if let Some(ticks) = &services.ticks {
         let recorder = ticks.clone();
         blocking(move || recorder.record(&samples)).await;

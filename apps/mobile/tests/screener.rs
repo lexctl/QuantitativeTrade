@@ -141,6 +141,81 @@ fn open(app: &mut Headless) {
 // --- Tests ---
 
 #[test]
+fn batches_selected_symbols_into_a_group_and_opens_the_next_session() {
+    let Fixture { mut app, network, .. } = connect(vec![
+        health(),
+        ("GET /watchlist/groups", 200, json!({"symbols":[],"groups":{"反转":[]}})),
+        ("POST /watchlist/groups", 200, json!({"symbols":["sh600000"],"groups":{"反转":["sh600000"]}})),
+        ("GET /screener/status", 200, status_json()),
+        ("POST /screener/query", 200, reply()),
+        ("GET /screener/auction-reversal", 200, json!({"pool":{"baseline":"2026-12-28","rows":[]},"today":null})),
+    ]);
+    open(&mut app);
+    app.press("id:pick-sh600000").unwrap();
+    app.wait_for("已选 1 只").unwrap();
+    app.press("id:group-true-反转").unwrap();
+    app.press("批量加入自选").unwrap();
+    app.wait_for("已加入反转 · 1 只").unwrap();
+    let calls = network.requests();
+    let call = calls.iter().find(|request| request.method=="POST" && request.url.ends_with("/watchlist/groups")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&body_text(call)).unwrap(),json!({"action":"add","symbols":["sh600000"],"group":"反转"}));
+    app.press("次日弱转强").unwrap();
+    app.wait_for("本期没有符合条件的股票。").unwrap();
+}
+
+#[test]
+fn deep_reversal_sorts_main_board_rebounds() {
+    let Fixture {
+        mut app, network, ..
+    } = connect(vec![
+        health(),
+        ("GET /screener/status", 200, status_json()),
+        ("POST /screener/query", 200, reply()),
+    ]);
+    open(&mut app);
+    app.press("id:preset-deep-reversal").unwrap();
+    app.wait_for("id:chip-deep_reversal").unwrap();
+    let asked = screens(&network);
+    assert_eq!(asked[1]["kind"], "stock");
+    assert_eq!(asked[1]["sort"], "deep_reversal");
+    assert_eq!(asked[1]["ascending"], false);
+    assert_eq!(
+        asked[1]["ranges"],
+        json!([
+            {"metric":"deep_reversal","min":12.0,"max":null},
+            {"metric":"return20","min":25.0,"max":null},
+            {"metric":"turnover","min":15.0,"max":null}
+        ])
+    );
+}
+
+#[test]
+fn weak_reclaim_uses_rebound_turnover_and_trend() {
+    let Fixture {
+        mut app, network, ..
+    } = connect(vec![
+        health(),
+        ("GET /screener/status", 200, status_json()),
+        ("POST /screener/query", 200, reply()),
+    ]);
+    open(&mut app);
+    app.press("id:preset-weak-reclaim").unwrap();
+    app.wait_for("id:chip-weak_reclaim").unwrap();
+    let asked = screens(&network);
+    assert_eq!(asked[1]["kind"], "stock");
+    assert_eq!(asked[1]["sort"], "weak_reclaim");
+    assert_eq!(asked[1]["ascending"], false);
+    assert_eq!(
+        asked[1]["ranges"],
+        json!([
+            {"metric":"weak_reclaim","min":5.0,"max":null},
+            {"metric":"return20","min":30.0,"max":null},
+            {"metric":"turnover","min":5.0,"max":null}
+        ])
+    );
+}
+
+#[test]
 fn auction_sheet_displays_ranked_watchlist() {
     let Fixture { mut app, .. } = connect(vec![
         health(),
@@ -201,7 +276,8 @@ fn ai_screen_is_previewed_saved_and_applied_explicitly() {
     app.wait_for("昨日涨停表现").unwrap();
     app.wait_for("102.000  +2.00%").unwrap();
     app.wait_for("短线情绪 60 分 · 分化").unwrap();
-    app.wait_for("最近反转 10:12 · 弱转强 · 32 → 56 分").unwrap();
+    app.wait_for("最近反转 10:12 · 弱转强 · 32 → 56 分")
+        .unwrap();
     app.press("AI 调整").unwrap();
     app.wait_for("调整情绪指标").unwrap();
     app.press("id:close-sheet").unwrap();
