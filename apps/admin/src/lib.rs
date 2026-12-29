@@ -1,4 +1,4 @@
-//! The admin window of the HcApp server: start, stop and configure
+//! The admin window of the QuantitativeTrade server: start, stop and configure
 //! `hc-server`.
 
 pub mod api;

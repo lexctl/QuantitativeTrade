@@ -201,6 +201,8 @@ pub fn routes(services: Arc<Services>) -> Router {
         .route("/api/v1/instruments", get(instruments))
         .route("/api/v1/quotes", get(quotes))
         .route("/api/v1/ticks/{symbol}", get(ticks::series))
+        .route("/api/v1/research/batch", post(ticks::batch))
+        .route("/api/v1/research/review", post(ticks::review))
         .route("/api/v1/charts/{symbol}", get(chart))
         .route("/api/v1/watchlist", get(watchlist).put(set_watchlist))
         .route("/api/v1/templates", get(templates))

@@ -49,7 +49,7 @@ struct Running(Child);
 
 impl Running {
     fn spawn(data: &Path, env: &[(&str, String)]) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hc-server"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_QuantitativeTradeServer"));
         // The test machine's own settings must not leak into the server.
         for name in [
             "HC_TOKEN",

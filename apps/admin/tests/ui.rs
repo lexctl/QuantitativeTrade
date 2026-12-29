@@ -148,7 +148,7 @@ impl Fixture {
         fs::create_dir_all(&dir).unwrap();
         let paths = Paths {
             home: dir.clone(),
-            server_exe: dir.join("hc-server.exe"),
+            server_exe: dir.join("QuantitativeTradeServer.exe"),
             data: dir.join("data"),
         };
         let fake = Arc::new(FakeSystem::new(paths));

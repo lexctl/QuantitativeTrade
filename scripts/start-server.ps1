@@ -1,6 +1,6 @@
 # Starts the server on this PC. Settings live in data\config.json and the
 # access token in data\token.txt; the server creates each on its first run.
-# The admin app (hc-admin.exe) edits both.
+# The admin app (QuantitativeTradeAdmin.exe) edits both.
 #
 # For AI, edit data\config.json, or set these first (they win for one run):
 #   $env:HC_AI_BASE_URL = "http://127.0.0.1:11434/v1"

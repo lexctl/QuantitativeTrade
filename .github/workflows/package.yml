@@ -1,4 +1,4 @@
-name: HcApp packages
+name: QuantitativeTrade packages
 
 on:
   workflow_dispatch:
@@ -26,10 +26,10 @@ jobs:
       - name: Collect Windows programs
         run: |
           New-Item -ItemType Directory -Path dist
-          Copy-Item target/release/hc-server.exe,apps/target/release/hc-admin.exe,apps/target/release/hc-mobile.exe -Destination dist
+          Copy-Item target/release/QuantitativeTradeServer.exe,apps/target/release/QuantitativeTradeAdmin.exe,apps/target/release/QuantitativeTrade.exe -Destination dist
       - uses: actions/upload-artifact@v6
         with:
-          name: HcApp-Windows-x64
+          name: QuantitativeTrade-Windows-x64
           path: dist/*.exe
           if-no-files-found: error
 
@@ -59,7 +59,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$RUNNER_TEMP"/apk/*.apk
       - uses: actions/upload-artifact@v6
         with:
-          name: HcApp-Android-arm64
+          name: QuantitativeTrade-Android-arm64
           path: ${{ runner.temp }}/apk/*.apk
           if-no-files-found: error
 
@@ -89,15 +89,15 @@ jobs:
         run: |
           nsh package --target ios --out "$RUNNER_TEMP/Payload"
           cd "$RUNNER_TEMP"
-          app=Payload/HcApp.app
+          app=Payload/QuantitativeTrade.app
           plutil -lint "$app/Info.plist"
           executable=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
           xcrun lipo "$app/$executable" -verify_arch arm64
-          zip -qry HcApp-unsigned.ipa Payload
-          unzip -tq HcApp-unsigned.ipa
+          zip -qry QuantitativeTrade-unsigned.ipa Payload
+          unzip -tq QuantitativeTrade-unsigned.ipa
 
       - uses: actions/upload-artifact@v6
         with:
-          name: HcApp-iOS
-          path: ${{ runner.temp }}/HcApp-unsigned.ipa
+          name: QuantitativeTrade-iOS
+          path: ${{ runner.temp }}/QuantitativeTrade-unsigned.ipa
           if-no-files-found: error

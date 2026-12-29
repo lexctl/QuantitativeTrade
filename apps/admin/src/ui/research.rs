@@ -1,4 +1,5 @@
 use super::*;
+mod batch;
 use hc_ui::{percent, segmented, trend};
 use quant_core::{
     screener::{Kind, Metric, Screen, ScreenRow},
@@ -11,6 +12,8 @@ const TEMPLATES: &[&str] = &["双均线", "MACD", "通道突破", "RSI 均值回
 
 #[derive(Clone, Copy)]
 pub(super) struct Research {
+    batch: batch::Panel,
+    section: Signal<usize>,
     pub active: Signal<bool>,
     client: Signal<Option<api::Client>>,
     checking: Signal<bool>,
@@ -33,6 +36,8 @@ pub(super) struct Research {
 impl Research {
     pub fn new() -> Self {
         Self {
+            batch: batch::Panel::new(),
+            section: signal(0),
             active: signal(false),
             client: signal(None),
             checking: signal(false),
@@ -63,6 +68,7 @@ impl Research {
     pub fn refresh(self, client: Option<api::Client>) {
         let changed = self.client.get() != client;
         if changed {
+            self.batch.clear();
             self.client.set(client);
             self.snapshot.set(String::new());
             self.progress.set(Note::default());
@@ -241,41 +247,55 @@ pub(super) fn page(state: Research) -> impl IntoElement {
     .otherwise(move || {
         view()
             .gap_4()
-            .child(card(
-                view()
-                    .gap_2()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .child(heading("日线数据"))
-                            .child(view().flex_1().child(muted(move || state.snapshot.get())))
-                            .child(secondary("刷新状态", state.checking, move || {
-                                state.sync(false)
-                            }))
-                            .child(when(
-                                move || !state.syncing.get(),
-                                move || {
-                                    secondary(
-                                        "同步并开启自动补数",
-                                        state.checking,
-                                        move || state.sync(true),
-                                    )
-                                },
-                            )),
-                    )
-                    .child(note_line(state.progress)),
-            ))
+            .child(view().w(px(340.0)).child(segmented(
+                &["日线研究", "批量分析"],
+                move || state.section.get(),
+                move |index| state.section.set(index),
+            )))
             .child(
-                view()
-                    .flex_row()
-                    .items_start()
-                    .gap_4()
-                    .child(view().flex_1().child(screener(state)))
-                    .child(view().w(px(450.0)).child(backtest(state))),
+                when(move || state.section.get() == 1, move || batch::page(state))
+                    .otherwise(move || daily(state)),
             )
     })
+}
+
+fn daily(state: Research) -> impl IntoElement {
+    view()
+        .gap_4()
+        .child(card(
+            view()
+                .gap_2()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .child(heading("日线数据"))
+                        .child(view().flex_1().child(muted(move || state.snapshot.get())))
+                        .child(secondary("刷新状态", state.checking, move || {
+                            state.sync(false)
+                        }))
+                        .child(when(
+                            move || !state.syncing.get(),
+                            move || {
+                                secondary(
+                                    "同步并开启自动补数",
+                                    state.checking,
+                                    move || state.sync(true),
+                                )
+                            },
+                        )),
+                )
+                .child(note_line(state.progress)),
+        ))
+        .child(
+            view()
+                .flex_row()
+                .items_start()
+                .gap_4()
+                .child(view().flex_1().child(screener(state)))
+                .child(view().w(px(450.0)).child(backtest(state))),
+        )
 }
 
 fn screener(state: Research) -> impl IntoElement {

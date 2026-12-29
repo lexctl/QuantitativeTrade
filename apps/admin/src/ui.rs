@@ -252,7 +252,7 @@ pub fn App() -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .child(title("HcApp"))
+                    .child(title("QuantitativeTrade"))
                     .child(view().w(px(280.0)).child(hc_ui::segmented(
                         &["服务管理", "量化研究"],
                         move || usize::from(research.active.get()),
@@ -265,7 +265,7 @@ pub fn App() -> impl IntoElement {
                     .child(view().px(px(28.0)).pb(px(28.0)).child(body)),
             )
     };
-    app_window().id("main").title("HcApp 管理").content(content)
+    app_window().id("main").title("QuantitativeTrade 管理").content(content)
 }
 
 // --- Work -------------------------------------------------------------------

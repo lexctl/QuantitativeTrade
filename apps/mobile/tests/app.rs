@@ -131,7 +131,7 @@ fn explains_why_it_cannot_connect() {
     wrong_token.app.wait_for("令牌不正确").unwrap();
     assert!(wrong_token.storage.entries().is_empty());
     let mut other = connect(vec![("GET /health", 200, json!({ "service": "other" }))]);
-    other.app.wait_for("这个地址不是 HcApp 服务").unwrap();
+    other.app.wait_for("这个地址不是 QuantitativeTrade 服务").unwrap();
 }
 
 #[test]

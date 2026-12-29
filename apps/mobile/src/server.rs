@@ -222,11 +222,11 @@ impl Server {
             .get("/health")
             .await
             .map_err(|error| match error.as_str() {
-                UNREADABLE => "这个地址不是 HcApp 服务".to_owned(),
+                UNREADABLE => "这个地址不是 QuantitativeTrade 服务".to_owned(),
                 _ => error,
             })?;
         if health.service != "hc-server" {
-            return Err("这个地址不是 HcApp 服务".to_owned());
+            return Err("这个地址不是 QuantitativeTrade 服务".to_owned());
         }
         Ok(health)
     }

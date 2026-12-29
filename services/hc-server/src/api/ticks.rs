@@ -9,6 +9,9 @@ use std::{
 use super::*;
 use rusqlite::{Connection, params};
 
+mod research;
+pub(super) use research::{batch, review};
+
 type TickResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub(super) struct Recorder {
@@ -16,6 +19,8 @@ pub(super) struct Recorder {
     duckdb: PathBuf,
     db: Mutex<Connection>,
     state: Mutex<Status>,
+    latest: Mutex<Option<quant_core::research::Batch>>,
+    computing: Semaphore,
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -37,8 +42,11 @@ impl Recorder {
         let root = root.canonicalize()?;
         let executable = format!("duckdb{}", std::env::consts::EXE_SUFFIX);
         let local = data.join("duckdb-runtime/duckdb_cli").join(&executable);
+        let bundled = std::env::current_exe()?.with_file_name(&executable);
         let duckdb = if local.is_file() {
             local.canonicalize()?
+        } else if bundled.is_file() {
+            bundled
         } else {
             PathBuf::from(executable)
         };
@@ -61,6 +69,8 @@ impl Recorder {
             duckdb,
             db: Mutex::new(db),
             state: Mutex::new(Status::default()),
+            latest: Mutex::new(None),
+            computing: Semaphore::new(1),
         })
     }
 
@@ -193,15 +203,7 @@ impl Recorder {
         result
     }
 
-    fn export(
-        &self,
-        day: &str,
-        input: &FilePath,
-        pending_path: &str,
-        final_path: &str,
-    ) -> TickResult<()> {
-        let mut output = BufWriter::new(File::create(input)?);
-        let reader = Connection::open(self.root.join("pending.sqlite"))?;
+    fn write_day(reader: &Connection, day: &str, output: &mut impl Write) -> TickResult<u64> {
         let mut query = reader.prepare(
             "SELECT received,payload FROM pending WHERE trading_day=?1 ORDER BY symbol,quote_time",
         )?;
@@ -216,24 +218,41 @@ impl Recorder {
             )?;
             count += 1;
         }
-        output.flush()?;
-        drop(output);
+        Ok(count)
+    }
+
+    fn samples_sql(file: &str) -> String {
         let mut levels = String::new();
         for side in ["bid", "ask"] {
             for level in 1..=5 {
                 levels.push_str(&format!(", book.{side}s[{level}][1]::DECIMAL(18,4) AS {side}_px_{level}, book.{side}s[{level}][2]::BIGINT AS {side}_qty_{level}"));
             }
         }
-        let source = format!(
+        format!(
             "SET threads=2; SET memory_limit='1GB';
             CREATE TEMP VIEW samples AS SELECT book.symbol,book.time AS quote_time,
                 received AS received_at,book.price,book.prev_close,book.volume AS cum_volume,
                 book.amount AS cum_amount,book.change_pct,book.turnover AS turnover_pct {levels}
-            FROM read_json('export.ndjson',format='newline_delimited',columns={{
+            FROM read_json('{file}',format='newline_delimited',columns={{
                 received:'TIMESTAMP',quote:'STRUCT(symbol VARCHAR, time TIME, price DECIMAL(18,4),
                 prev_close DECIMAL(18,4), volume BIGINT, amount DECIMAL(22,2), change_pct DOUBLE,
                 turnover DOUBLE, bids DOUBLE[][], asks DOUBLE[][])'}}) AS input(received,book);"
-        );
+        )
+    }
+
+    fn export(
+        &self,
+        day: &str,
+        input: &FilePath,
+        pending_path: &str,
+        final_path: &str,
+    ) -> TickResult<()> {
+        let reader = Connection::open(self.root.join("pending.sqlite"))?;
+        let mut output = BufWriter::new(File::create(input)?);
+        let count = Self::write_day(&reader, day, &mut output)?;
+        output.flush()?;
+        drop(output);
+        let source = Self::samples_sql("export.ndjson");
         let published = self.root.join(final_path).exists();
         let path = if published { final_path } else { pending_path };
         let export = if published {
@@ -475,10 +494,40 @@ mod tests {
             sample("sh600057", start, 8.00, 500),
         ])?;
         let day = Some(start.date());
+        let request = quant_core::research::Request {
+            days: 5,
+            end: None,
+            kind: quant_core::screener::Kind::All,
+            factor: quant_core::research::Factor::Imbalance,
+            limit: 10,
+            template: "双均线".to_owned(),
+        };
+        let live = recorder.compute(request.clone())?.unwrap();
+        assert_eq!(
+            (live.pending_days, live.samples, live.rows.len()),
+            (2, 6, 1)
+        );
+        assert_eq!(live.rows[0].score, 0.5);
+        assert_eq!(live.rows[0].gaps, 1);
         let before = recorder.series("sh510300", day)?;
         recorder.archive(second)?;
+        let mixed = recorder.compute(request.clone())?.unwrap();
+        assert_eq!(mixed.pending_days, 1);
+        assert_eq!(mixed.rows, live.rows);
         assert_eq!(before, recorder.series("sh510300", day)?);
         recorder.archive(second + chrono::Duration::days(1))?;
+        let archived = recorder.compute(request.clone())?.unwrap();
+        assert_eq!(archived.pending_days, 0);
+        assert_eq!(archived.rows, live.rows);
+        let earlier = recorder
+            .compute(quant_core::research::Request {
+                end: day,
+                factor: quant_core::research::Factor::Change,
+                ..request
+            })?
+            .unwrap();
+        assert_eq!(earlier.eligible, 2);
+        assert_eq!(earlier.rows[0].symbol, "sh600057");
         let sql = include_str!("../../../../scripts/ticks.sql");
         let output=recorder.run_sql(&format!("{sql} SELECT * FROM tick_minutes('2026-12-28','2026-12-29') ORDER BY trade_date,symbol,minute_start"))?;
         let rows: Vec<serde_json::Value> = serde_json::from_slice(&output)?;

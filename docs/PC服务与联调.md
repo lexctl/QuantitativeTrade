@@ -1,15 +1,15 @@
-# HcApp Windows 服务与联调
+# QuantitativeTrade Windows 服务与联调
 
 ## 在 PC 上试跑
 
-在仓库根目录打开 PowerShell。已有服务运行时，直接打开 `apps\target\debug\hc-admin.exe`。首次从源码启动时，使用 Windows Rust MSVC 工具链执行以下命令。
+在仓库根目录打开 PowerShell。已有服务运行时，直接打开 `apps\target\debug\QuantitativeTradeAdmin.exe`。首次从源码启动时，使用 Windows Rust MSVC 工具链执行以下命令。
 
 ~~~powershell
 cargo build -p hc-server
 cargo run --manifest-path apps/Cargo.toml -p hc-admin
 ~~~
 
-1. 在「服务管理」检查端口和状态。状态为「已停止」时点「启动」，等待「运行中」。开发版管理端从仓库根目录查找 `target\debug\hc-server.exe`。发布版将两个 exe 和 `data` 放在同一目录。
+1. 在「服务管理」检查端口和状态。状态为「已停止」时点「启动」，等待「运行中」。开发版管理端从仓库根目录查找 `target\debug\QuantitativeTradeServer.exe`。发布版将两个 exe 和 `data` 放在同一目录。
 2. 打开「量化研究」，查看快照日期与覆盖数量。已有快照可直接筛选。新库点击「同步并开启自动补数」，首次全量拉取可能需要约一小时。也可直接输入单个代码测试回测，服务会按需取数。
 3. 选择「ETF」和「成交额」，点「筛选前 10 只」。默认排除名称含 ST 或退、当日成交额为零、历史不足 60 个交易日的标的。点击结果行，右侧应显示对应代码。切换条件后重新点筛选，结果标题标明上次查询的条件与日期。
 4. 输入 `sh510300`，选择「双均线」并点「运行回测」。核对报告的代码、模板、数据日期、区间、收益、买入持有收益、最大回撤、夏普比率、期末权益和交易情况。切换 MACD、通道突破或 RSI 均值回归后重新运行即可比较。报告使用实际回测时的标的和模板。

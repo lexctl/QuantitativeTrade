@@ -1,4 +1,4 @@
-//! The machine behind the window: where `hc-server.exe` and its data live,
+//! The machine behind the window: where `QuantitativeTradeServer.exe` and its data live,
 //! how it is started without a console window, and the checks that keep the
 //! admin from ending a process that merely reused an old pid.
 
@@ -12,7 +12,7 @@ use std::{
 };
 
 /// The image name a pid from `server.pid` must have before it is ended.
-const SERVER_IMAGE: &str = "hc-server.exe";
+const SERVER_IMAGE: &str = "QuantitativeTradeServer.exe";
 /// How long `start` waits for either a pid file or an early exit.
 const START_WAIT: Duration = Duration::from_secs(5);
 /// How long a stop waits for the process to go away.
@@ -21,7 +21,7 @@ const STOP_WAIT_MS: u32 = 5000;
 /// Where the server and its data directory are.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Paths {
-    /// `hc-admin.exe`'s directory in a release layout, the repository root
+    /// `QuantitativeTradeAdmin.exe`'s directory in a release layout, the repository root
     /// in a debug build.
     pub home: PathBuf,
     pub server_exe: PathBuf,
@@ -29,7 +29,7 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// A release layout has `hc-admin.exe`, `hc-server.exe` and `data\` side
+    /// A release layout has `QuantitativeTradeAdmin.exe`, `QuantitativeTradeServer.exe` and `data\` side
     /// by side; a debug build uses the repository root and its debug server.
     /// `HC_DATA` moves the data directory, as it does for the server.
     pub fn find() -> Self {
@@ -42,10 +42,10 @@ impl Paths {
                 .and_then(Path::parent)
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| dir.clone());
-            let server = root.join("target").join("debug").join("hc-server.exe");
+            let server = root.join("target").join("debug").join("QuantitativeTradeServer.exe");
             (root, server)
         } else {
-            (dir.clone(), dir.join("hc-server.exe"))
+            (dir.clone(), dir.join("QuantitativeTradeServer.exe"))
         };
         let data = env::var_os("HC_DATA")
             .map(PathBuf::from)
@@ -79,7 +79,7 @@ impl Paths {
 /// swap in a scripted one through the engine context.
 pub trait System: Send + Sync + 'static {
     fn paths(&self) -> &Paths;
-    /// The pid in `server.pid`, when that process still is `hc-server.exe`.
+    /// The pid in `server.pid`, when that process still is `QuantitativeTradeServer.exe`.
     fn probe(&self) -> Result<Option<u32>, String>;
     /// Starts the server on `port`; fails when it cannot start at all.
     fn start(&self, port: u16) -> Result<(), String>;
@@ -198,7 +198,7 @@ pub fn read_pid(path: &Path) -> Option<u32> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-/// Whether `path` names `hc-server.exe`, whatever directory it is in.
+/// Whether `path` names `QuantitativeTradeServer.exe`, whatever directory it is in.
 pub fn is_server_image(path: &str) -> bool {
     Path::new(path)
         .file_name()
@@ -264,7 +264,7 @@ fn end_process(pid: u32) -> Result<(), String> {
         // The pid may have been reused since the pid file was written.
         if !image_name(handle).is_some_and(|path| is_server_image(&path)) {
             CloseHandle(handle);
-            return Err(format!("进程 {pid} 不是 hc-server.exe，已取消"));
+            return Err(format!("进程 {pid} 不是 QuantitativeTradeServer.exe，已取消"));
         }
         let terminated = TerminateProcess(handle, 1);
         let failure = if terminated == 0 {
@@ -418,21 +418,21 @@ mod tests {
 
     #[test]
     fn only_hc_server_images_are_counted() {
-        assert!(is_server_image(r"C:\hcapp\hc-server.exe"));
-        assert!(is_server_image("hc-server.exe"));
-        assert!(is_server_image(r"D:\build\HC-SERVER.EXE"));
-        assert!(!is_server_image(r"C:\hcapp\hc-server.exe.bak"));
-        assert!(!is_server_image(r"C:\hcapp\hc-admin.exe"));
+        assert!(is_server_image(r"C:\hcapp\QuantitativeTradeServer.exe"));
+        assert!(is_server_image("QuantitativeTradeServer.exe"));
+        assert!(is_server_image(r"D:\build\QUANTITATIVETRADESERVER.EXE"));
+        assert!(!is_server_image(r"C:\hcapp\QuantitativeTradeServer.exe.bak"));
+        assert!(!is_server_image(r"C:\hcapp\QuantitativeTradeAdmin.exe"));
         assert!(!is_server_image(""));
     }
 
     #[test]
     fn a_stale_pid_is_not_the_server() {
         let dir = temp_dir("stale");
-        let host = host(&dir, &dir.join("hc-server.exe"));
+        let host = host(&dir, &dir.join("QuantitativeTradeServer.exe"));
         // No pid file at all.
         assert_eq!(host.probe().unwrap(), None);
-        // Our own test process is alive but is not hc-server.exe.
+        // Our own test process is alive but is not QuantitativeTradeServer.exe.
         fs::write(dir.join("server.pid"), format!("{}\n", std::process::id())).unwrap();
         assert_eq!(host.probe().unwrap(), None);
         // Garbage and dead processes count for nothing either.
@@ -449,17 +449,17 @@ mod tests {
     #[test]
     fn a_missing_server_program_is_named() {
         let dir = temp_dir("missing");
-        let missing = dir.join("hc-server.exe");
+        let missing = dir.join("QuantitativeTradeServer.exe");
         let error = host(&dir, &missing).start(18787).unwrap_err();
         assert!(error.contains("找不到服务程序"), "{error}");
-        assert!(error.contains("hc-server.exe"), "{error}");
+        assert!(error.contains("QuantitativeTradeServer.exe"), "{error}");
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_busy_port_is_reported_before_anything_starts() {
         let dir = temp_dir("busy");
-        let exe = dir.join("hc-server.exe");
+        let exe = dir.join("QuantitativeTradeServer.exe");
         fs::write(&exe, b"").unwrap();
         let held = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();

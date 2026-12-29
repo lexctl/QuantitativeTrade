@@ -52,13 +52,13 @@ pub fn app_with_store(store: SecureStorage) -> impl IntoElement {
             ),
         )
     };
-    let window = app_window().id("main").title("HcApp");
+    let window = app_window().id("main").title("QuantitativeTrade");
     #[cfg(all(target_os = "windows", debug_assertions))]
     let window = window.title(move || {
         if connected.with(Option::is_some) {
-            "HcApp · 已连接".to_owned()
+            "QuantitativeTrade · 已连接".to_owned()
         } else {
-            "HcApp".to_owned()
+            "QuantitativeTrade".to_owned()
         }
     });
     window.content(content)
@@ -99,7 +99,7 @@ fn connect(login: Login) -> impl IntoElement {
         .justify_center()
         .p_5()
         .gap_4()
-        .child(title("HcApp"))
+        .child(title("QuantitativeTrade"))
         .child(muted("连接你的量化服务"))
         .child(field(
             input()

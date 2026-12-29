@@ -10,7 +10,7 @@ fn main() -> impl std::process::Termination {
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<hc_mobile::App>()),
         platform::AppOptions {
-            title: "HcApp".to_owned(),
+            title: "QuantitativeTrade".to_owned(),
             app_id: "com.hcapp.mobile".to_owned(),
             size: (393, 852),
             appearance: platform::Appearance::Dark,

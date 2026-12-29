@@ -131,7 +131,8 @@ impl Client {
             }
         }
         .header("Authorization", format!("Bearer {}", self.token));
-        let response = within(fetch(request), Duration::from_secs(60))
+        let timeout = if path == "research/review" { 310 } else { 60 };
+        let response = within(fetch(request), Duration::from_secs(timeout))
             .await
             .ok_or("服务请求超时，请检查服务状态")?
             .map_err(|error| format!("连接失败：{}", short(&error)))?;
@@ -155,6 +156,18 @@ impl Client {
 
     pub async fn screen(&self, screen: &Screen) -> Result<Matches, String> {
         self.request("screener/query", Some(json!(screen))).await
+    }
+
+    pub async fn batch(
+        &self,
+        request: &quant_core::research::Request,
+    ) -> Result<quant_core::research::Batch, String> {
+        self.request("research/batch", Some(json!(request))).await
+    }
+
+    pub async fn batch_review(&self, id: &str) -> Result<String, String> {
+        self.request("research/review", Some(json!({"id":id})))
+            .await
     }
 
     pub async fn backtest(&self, symbol: &str, name: &str) -> Result<Report, String> {
