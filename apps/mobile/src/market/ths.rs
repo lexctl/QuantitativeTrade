@@ -33,7 +33,12 @@ pub(super) async fn search(server: &Server, query: &str) -> Result<Vec<Instrumen
     let mut indices = matches(keyword);
     if is_code(keyword) {
         if indices.is_empty() {
-            let quote = fetch_quote(keyword).await?;
+            let quote = server
+                .quotes(&[keyword.to_owned()])
+                .await?
+                .into_iter()
+                .find(|quote| quote.symbol == keyword)
+                .ok_or_else(|| format!("同花顺暂无 {keyword} 的行情"))?;
             indices.push(Instrument {
                 symbol: keyword.to_owned(),
                 name: quote.name,
@@ -52,91 +57,118 @@ pub(super) async fn search(server: &Server, query: &str) -> Result<Vec<Instrumen
 }
 
 #[derive(serde::Deserialize)]
-struct IndexQuote {
-    name: String,
-    date: String,
-    pre: String,
-    data: String,
+#[serde(rename_all = "camelCase")]
+struct History {
+    sort_year: Vec<(i32, usize)>,
+    price_factor: f64,
+    price: String,
+    volumn: String,
+    dates: String,
 }
 
-impl IndexQuote {
-    fn parse(code: &str, body: &[u8]) -> Option<Self> {
-        let json = std::str::from_utf8(body)
-            .ok()?
-            .trim()
-            .trim_end_matches(';')
-            .strip_prefix(&format!("quotebridge_v6_time_48_{code}_last("))?
-            .strip_suffix(')')?;
-        let mut quotes: std::collections::HashMap<String, Self> =
-            serde_json::from_str(json).ok()?;
-        let quote = quotes.remove(&format!("48_{code}"))?;
-        (!quote.name.trim().is_empty()).then_some(quote)
-    }
-
-    fn summary(&self) -> Option<String> {
-        let date = NaiveDate::parse_from_str(&self.date, "%Y%m%d").ok()?;
-        let mut last = self.data.split_terminator(';').next_back()?.split(',');
-        let time = NaiveTime::parse_from_str(last.next()?, "%H%M").ok()?;
-        let price: f64 = last.next()?.parse().ok()?;
-        let previous: f64 = self.pre.parse().ok()?;
-        if !price.is_finite() || price <= 0.0 || !previous.is_finite() || previous <= 0.0 {
-            return None;
-        }
-        let change = format_percent((price / previous - 1.0) * 100.0);
-        Some(format!(
-            "{price:.3}  {change}  ·  {date} {}",
-            time.format("%H:%M")
-        ))
-    }
-}
-
-async fn fetch_quote(code: &str) -> Result<IndexQuote, String> {
-    let url = format!("https://d.10jqka.com.cn/v6/time/48_{code}/last.js");
+pub(super) async fn chart(code: &str, minutes: Option<u8>) -> Result<Chart, String> {
+    let period = match minutes {
+        None => "00",
+        Some(1) => "60",
+        Some(5 | 15) => "30",
+        Some(30) => "40",
+        Some(60) => "50",
+        _ => return Err("不支持的指数周期".into()),
+    };
+    let url = format!("https://d.10jqka.com.cn/v6/line/48_{code}/{period}/all.js");
     let request = HttpRequest::new("GET", url).header(
         "Referer",
         format!("https://stockpage.10jqka.com.cn/{code}/"),
     );
     let response = fetch(request).await.map_err(|_| "同花顺行情暂时不可用")?;
     if response.status() != 200 {
-        return Err(format!("同花顺暂无 {code} 的行情"));
+        return Err(format!("同花顺暂无 {code} 的该周期行情"));
     }
-    IndexQuote::parse(code, &response.body).ok_or_else(|| format!("同花顺暂无 {code} 的行情"))
+    let prefix = format!("quotebridge_v6_line_48_{code}_{period}_all(");
+    decode(&response.body, &prefix, minutes).ok_or_else(|| "同花顺指数 K 线数据不完整".into())
 }
 
-pub(super) fn result(item: ReadSignal<Instrument>, query_ref: ElementRef) -> impl IntoElement {
-    let code = item.with_untracked(|item| item.symbol.clone());
-    let message = signal(String::new());
-    let busy = signal(false);
-    view()
-        .test_id(&format!("result-{code}"))
-        .role(AccessibilityRole::Button)
-        .py_2()
-        .gap_1()
-        .on_press(move || {
-            query_ref.blur();
-            if busy.get_untracked() {
-                return;
+fn decode(body: &[u8], prefix: &str, minutes: Option<u8>) -> Option<Chart> {
+    let json = std::str::from_utf8(body)
+        .ok()?
+        .trim()
+        .trim_end_matches(';')
+        .strip_prefix(prefix)?
+        .strip_suffix(')')?;
+    let history: History = serde_json::from_str(json).ok()?;
+    let scale = history.price_factor;
+    if scale <= 0.0 || !scale.is_finite() {
+        return None;
+    }
+    let mut prices = history.price.split_terminator(',');
+    let mut volumes = history.volumn.split_terminator(',');
+    let mut stamps = history.dates.split_terminator(',');
+    let mut chart = Chart::default();
+    let mut previous = None;
+    for (year, count) in history.sort_year {
+        for _ in 0..count {
+            let stamp = stamps.next()?;
+            let date =
+                NaiveDate::parse_from_str(&format!("{year}{}", stamp.get(..4)?), "%Y%m%d").ok()?;
+            let time = if minutes.is_some() {
+                NaiveTime::parse_from_str(stamp.get(4..)?, "%H%M").ok()?
+            } else {
+                NaiveTime::MIN
+            };
+            if previous.is_some_and(|last| last >= (date, time)) {
+                return None;
             }
-            busy.set(true);
-            message.set("读取行情中…".to_owned());
-            let symbol = code.clone();
-            spawn(async move {
-                let summary = match fetch_quote(&symbol).await {
-                    Ok(quote) => quote.summary().unwrap_or_else(|| "暂无指数行情".to_owned()),
-                    Err(error) => error,
-                };
-                message.set(summary);
-                busy.set(false);
-            });
-        })
-        .child(text(move || item.with(|item| item.name.clone())).text_color(INK))
-        .child(muted(move || {
-            item.with(|item| format!("同花顺 {}  ·  查看行情", item.symbol))
-        }))
-        .child(when(
-            move || !message.get().is_empty(),
-            move || muted(move || message.get()),
-        ))
+            previous = Some((date, time));
+            let mut price = || prices.next()?.parse::<i64>().ok();
+            let low = price()?;
+            let open = low.checked_add(price()?)?;
+            let high = low.checked_add(price()?)?;
+            let close = low.checked_add(price()?)?;
+            let volume = volumes.next()?.parse::<i64>().ok()?;
+            if low <= 0 || low > open.min(close) || high < open.max(close) || volume < 0 {
+                return None;
+            }
+            let high = high as f64 / scale;
+            let low = low as f64 / scale;
+            let close = close as f64 / scale;
+            if minutes == Some(15)
+                && chart.dates.last() == Some(&date)
+                && chart
+                    .times
+                    .last()
+                    .is_some_and(|last| quarter(*last) == quarter(time))
+            {
+                let index = chart.times.len() - 1;
+                chart.times[index] = time;
+                chart.high[index] = chart.high[index].max(high);
+                chart.low[index] = chart.low[index].min(low);
+                chart.close[index] = close;
+                chart.volume[index] = chart.volume[index].checked_add(volume)?;
+                continue;
+            }
+            chart.dates.push(date);
+            if minutes.is_some() {
+                chart.times.push(time);
+            }
+            chart.open.push(open as f64 / scale);
+            chart.high.push(high);
+            chart.low.push(low);
+            chart.close.push(close);
+            chart.volume.push(volume);
+        }
+    }
+    if chart.dates.is_empty()
+        || stamps.next().is_some()
+        || prices.next().is_some()
+        || volumes.next().is_some()
+    {
+        return None;
+    }
+    Some(chart)
+}
+
+fn quarter(time: NaiveTime) -> u32 {
+    (time.hour() * 60 + time.minute()).div_ceil(15)
 }
 
 #[cfg(test)]
@@ -158,13 +190,20 @@ mod tests {
     }
 
     #[test]
-    fn reads_latest_tick_only_for_requested_index() {
-        let body = r#"quotebridge_v6_time_48_881155_last({"48_881155":{"name":"银行","date":"20261231","pre":"100","data":"0930,101,0;1500,99,0;"}});"#;
-        let quote = IndexQuote::parse("881155", body.as_bytes()).unwrap();
-        assert_eq!(
-            quote.summary().unwrap(),
-            "99.000  -1.00%  ·  2026-12-31 15:00"
-        );
-        assert!(IndexQuote::parse("883900", body.as_bytes()).is_none());
+    fn daily_and_quarter_hour_prices() {
+        let body = br#"data({"sortYear":[[2026,1]],"priceFactor":1000,"price":"8697780,110427,173787,161440","volumn":"3862698000","dates":"1231"})"#;
+        let day = decode(body, "data(", None).unwrap();
+        assert_eq!(day.open, [8808.207]);
+        assert_eq!(day.high, [8871.567]);
+        assert_eq!(day.low, [8697.780]);
+        assert_eq!(day.close, [8859.220]);
+        assert!(day.times.is_empty());
+        let body = br#"data({"sortYear":[[2026,4]],"priceFactor":1,"price":"100,1,3,2,101,1,5,4,99,6,6,1,105,2,2,1","volumn":"10,20,30,40","dates":"12310935,12310940,12310945,12310950"})"#;
+        let chart = decode(body, "data(", Some(15)).unwrap();
+        assert_eq!(chart.open, [101., 107.]);
+        assert_eq!(chart.close, [100., 106.]);
+        assert_eq!(chart.low, [99., 105.]);
+        assert_eq!(chart.high, [106., 107.]);
+        assert_eq!(chart.volume, [60, 40]);
     }
 }

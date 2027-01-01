@@ -379,6 +379,9 @@ fn nearest(samples: &[Sample], playback: bool, fraction: f32) -> Option<usize> {
 }
 
 pub(super) fn plot(state: State, replay: Replay, playback: bool) -> impl IntoElement {
+    let index = state.detail.with_untracked(|item| {
+        item.as_ref().is_some_and(|item| ths::is_code(&item.symbol))
+    });
     let width = signal(0.0_f32);
     let hover = signal(None::<usize>);
     let decimals = state.detail.with_untracked(|item| {
@@ -535,7 +538,7 @@ pub(super) fn plot(state: State, replay: Replay, playback: bool) -> impl IntoEle
                         }),
                     ),
                 )
-                .child(ladder(book, decimals)),
+                .when(!index, |row| row.child(ladder(book, decimals))),
         )
         .child(
             view()
@@ -556,6 +559,9 @@ pub(super) fn plot(state: State, replay: Replay, playback: bool) -> impl IntoEle
                     text(move || {
                         if !playback && hover.get().is_none() && state.quote_stale.get() {
                             return "报价暂未更新".to_owned();
+                        }
+                        if index {
+                            return "同花顺指数".to_owned();
                         }
                         match book.get() {
                             Some(point) if point.imbalance().is_some() => {

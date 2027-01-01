@@ -137,7 +137,7 @@ pub struct Quote {
 }
 
 /// Bars in columns, oldest first; volume in shares.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Chart {
     /// The data could not be brought up to date.
     pub stale: bool,

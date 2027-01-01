@@ -541,6 +541,53 @@ fn finds_limit_up_index_by_code_and_name() {
 }
 
 #[test]
+fn adds_ths_index_and_reopens_it_from_watchlist() {
+    let mut fixture = connect(vec![
+        health(),
+        ("GET https://d.10jqka.com.cn/v6/line/48_883900/00/all.js", 200,
+            json!(r#"quotebridge_v6_line_48_883900_00_all({"sortYear":[[2026,1]],"priceFactor":1,"price":"100,1,5,2","volumn":"3000","dates":"1229"})"#)),
+        ("GET https://d.10jqka.com.cn/v6/line/48_883900/60/all.js", 200,
+            json!(r#"quotebridge_v6_line_48_883900_60_all({"sortYear":[[2026,1]],"priceFactor":1,"price":"100,1,5,2","volumn":"3000","dates":"12291015"})"#)),
+        (INDICES_ROUTE, 200, indices()),
+        ("GET /watchlist/groups", 200, json!({"symbols":[],"groups":{}})),
+        ("POST /watchlist/groups", 200, json!({"symbols":["883900"],"groups":{}})),
+        ("GET /quotes?symbols=883900", 200, json!([{
+            "symbol":"883900", "name":"昨日涨停表现", "date":"2026-12-29",
+            "price":102.0, "prev_close":100.0, "change_pct":2.0, "time":"10:15:00",
+            "open":101.0, "high":105.0, "low":101.0, "amount":0.0
+        }])),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("搜索标的").unwrap();
+    app.press("搜索标的").unwrap();
+    app.type_text("id:query", "883900").unwrap();
+    app.press("搜索").unwrap();
+    app.wait_for("id:add-883900").unwrap();
+    app.press("id:result-883900").unwrap();
+    app.wait_for("id:chart").unwrap();
+    app.press("id:back").unwrap();
+    app.press("id:add-883900").unwrap();
+    app.wait_for("已自选").unwrap();
+    app.press("id:back-to-watch").unwrap();
+    app.wait_for("id:row-883900").unwrap();
+    app.wait_for("102.000").unwrap();
+    app.press("id:row-883900").unwrap();
+    app.wait_for("已自选").unwrap();
+    app.wait_for("日K线").unwrap();
+    app.wait_for("id:chart").unwrap();
+    app.press("分时").unwrap();
+    app.wait_for("id:intraday-chart").unwrap();
+    app.press("id:star").unwrap();
+    app.wait_for("已从自选和所有分组中删除").unwrap();
+    let edits: Vec<Value> = fixture.network.requests().iter()
+        .filter(|request| request.method == "POST")
+        .map(|request| serde_json::from_str(&body_text(request)).unwrap())
+        .collect();
+    assert_eq!(edits[0]["action"], "add");
+    assert_eq!(edits[1], json!({"action":"unwatch", "symbols":["883900"]}));
+}
+
+#[test]
 fn searches_ths_indices_alongside_shares() {
     let mut fixture = connect(vec![
         health(),

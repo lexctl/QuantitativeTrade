@@ -29,8 +29,13 @@ pub fn connect(routes: Vec<(&str, u16, Value)>) -> Fixture {
             let (method, path) = route.split_once(' ').unwrap();
             let mut response = StubResponse::default();
             response.status = status;
-            response.body = body.to_string().into_bytes();
-            (format!("{method} {ADDRESS}/api/v1{path}"), response)
+            if path.starts_with("https://") {
+                response.body = body.as_str().unwrap().as_bytes().to_vec();
+                (route.to_owned(), response)
+            } else {
+                response.body = body.to_string().into_bytes();
+                (format!("{method} {ADDRESS}/api/v1{path}"), response)
+            }
         },
     )));
     let storage = MemoryStorage::new([]);

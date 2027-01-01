@@ -169,7 +169,6 @@ pub(crate) fn panel(
 pub(super) fn index_result(data: Signal<Option<Pulse>>) -> impl IntoElement {
     card(
         view()
-            .test_id("result-883900")
             .gap_2()
             .child(heading("昨日涨停表现"))
             .child(muted("同花顺 883900"))
@@ -306,7 +305,7 @@ fn event(session: Session, market: Option<State>, item: ReadSignal<Event>) -> im
                     .gap_1()
                     .on_press(move |event: &PressEvent| {
                         let value = item.get_untracked();
-                        if value.symbol != "883900" && (market.is_some() || event.clicks == 2) {
+                        if market.is_some() || event.clicks == 2 {
                             open(
                                 session,
                                 session.market,

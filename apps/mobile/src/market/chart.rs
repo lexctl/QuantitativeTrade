@@ -75,6 +75,9 @@ pub(super) fn chart_card(
     state: State,
     replay: super::replay::Replay,
 ) -> impl IntoElement {
+    let index = state.detail.with_untracked(|item| {
+        item.as_ref().is_some_and(|item| super::ths::is_code(&item.symbol))
+    });
     card(
         view()
             .gap(px(8.0))
@@ -85,11 +88,13 @@ pub(super) fn chart_card(
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
-                        .child(view().w(px(116.0)).child(segmented(
-                            &ADJUSTED,
-                            move || usize::from(!state.adjusted.get()),
-                            move |index| select_adjusted(session, state, index == 0),
-                        )))
+                        .when(!index, |row| {
+                            row.child(view().w(px(116.0)).child(segmented(
+                                &ADJUSTED,
+                                move || usize::from(!state.adjusted.get()),
+                                move |index| select_adjusted(session, state, index == 0),
+                            )))
+                        })
                         .child(view().flex_1())
                         .child(ma_legend())
                 },

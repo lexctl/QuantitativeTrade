@@ -364,13 +364,12 @@ fn request_chart(session: Session, state: State) {
             };
             let adjusted = state.adjusted.get_untracked();
             let period = state.period.get_untracked();
-            let result = server
-                .chart(
-                    &symbol,
-                    adjusted && period != chart::INTRADAY,
-                    chart::MINUTES[period],
-                )
-                .await;
+            let minutes = chart::MINUTES[period];
+            let result = if ths::is_code(&symbol) {
+                ths::chart(&symbol, minutes).await
+            } else {
+                server.chart(&symbol, adjusted && period != chart::INTRADAY, minutes).await
+            };
             let Some(current) = state.detail.get_untracked() else {
                 return Ok(String::new());
             };
@@ -459,7 +458,7 @@ pub fn open(session: Session, state: State, instrument: Instrument) {
     state.period.set(0);
     state.hover.set(None);
     state.range.set(0);
-    state.adjusted.set(true);
+    state.adjusted.set(!ths::is_code(&instrument.symbol));
     state.chart.set(Part::Loading);
     state.watch_task.message.set(String::new());
     state.quote_stale.set(false);
@@ -760,11 +759,6 @@ fn watch_row(session: Session, state: State, quote: ReadSignal<Quote>) -> impl I
                 symbol: quote.symbol.clone(),
                 name: quote.name.clone(),
             });
-            if ths::is_code(&instrument.symbol) {
-                state.query.set(instrument.symbol.clone());
-                state.search.set(Search::Ready(vec![instrument]));
-                return;
-            }
             open(session, state, instrument);
         })
         .child(
@@ -901,15 +895,26 @@ fn search_results(session: Session, state: State, query_ref: ElementRef) -> impl
             if !ths::is_code(&symbol) {
                 return row.child(result_row(session, state, item, query_ref));
             }
-            let content = view().flex_1();
+            let content = view()
+                .flex_1()
+                .test_id(&format!("result-{symbol}"))
+                .role(AccessibilityRole::Button)
+                .on_press(move || {
+                    query_ref.blur();
+                    open(session, state, item.get_untracked());
+                });
             let content = if symbol == "883900" {
                 content.child(pulse::index_result(state.pulse))
             } else {
-                content.child(ths::result(item, query_ref))
+                content.py_2().gap_1()
+                    .child(text(move || item.with(|item| item.name.clone())).text_color(INK))
+                    .child(muted(format!("同花顺 {symbol}")))
             };
-            row.flex_row().items_center().gap_2().child(content).child(star_button(
-                session, state, item.get_untracked(), &format!("add-{symbol}"),
-            ))
+            row.child(
+                view().flex_row().items_center().gap_2().child(content).child(star_button(
+                    session, state, item.get_untracked(), &format!("add-{symbol}"),
+                )),
+            )
         },
     )))
 }
@@ -1028,9 +1033,12 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
             let Some(item) = state.detail.get_untracked() else {
                 break;
             };
+            let index = ths::is_code(&item.symbol);
             load_quote(session, state, item.symbol);
             let minute = DateTime::<Utc>::from(SystemTime::now()).timestamp() / 60;
-            if last_minute.replace(minute) != Some(minute) && state.period.get_untracked() != 0 {
+            if last_minute.replace(minute) != Some(minute)
+                && (state.period.get_untracked() != 0 || index)
+            {
                 request_chart(session, state);
             }
         }
@@ -1040,7 +1048,8 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
         name: String::new(),
     });
     let strategy_instrument = instrument.clone();
-    let beijing = instrument.symbol.starts_with("bj");
+    let index = ths::is_code(&instrument.symbol);
+    let supports_strategy = !index && !instrument.symbol.starts_with("bj");
     let replay = replay::Replay::new();
     view()
         .absolute()
@@ -1059,17 +1068,17 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
                         chart_card(session, state, replay),
                     ))
                     .child(when(
-                        move || state.period.get() != chart::INTRADAY,
+                        move || !index && state.period.get() != chart::INTRADAY,
                         move || order_book(state),
                     ))
                     .child(when(
-                        move || !beijing && session.health.with(|health| health.ticks.is_some()),
+                        move || supports_strategy && session.health.with(|health| health.ticks.is_some()),
                         move || replay::panel(session, state, replay),
                     )),
             ),
         )
         // Stays in view while the quote and chart scroll.
-        .when(!beijing && session.tab.get_untracked() != Tab::Strategy, |page| page.child(
+        .when(supports_strategy && session.tab.get_untracked() != Tab::Strategy, |page| page.child(
             view()
                 .px_4()
                 .pt_2()
@@ -1376,11 +1385,12 @@ fn stats(quote: &Quote) -> Vec<Stat> {
             label: "最低",
             value: format_price(&quote.symbol, quote.low),
         },
-        Stat {
-            label: "成交额",
-            value: format_amount(quote.amount),
-        },
     ];
+    if ths::is_code(&quote.symbol) {
+        stats.push(Stat { label: "昨收", value: format_price(&quote.symbol, quote.prev_close) });
+    } else {
+        stats.push(Stat { label: "成交额", value: format_amount(quote.amount) });
+    }
     if let Some(turnover) = quote.turnover {
         stats.push(Stat {
             label: "换手率",
