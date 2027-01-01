@@ -111,8 +111,8 @@ async fn poll(services: &Services, date: NaiveDate) -> Result<(), String> {
             )
             .await
             .map_err(|_| "竞价报价超时")??;
-            for (symbol, time, price) in entries {
-                record_indication(&mut session, &symbol, time, price);
+            for entry in entries {
+                record_indication(&mut session, &entry.symbol, entry.time, entry.price);
             }
         } else {
             let quotes =

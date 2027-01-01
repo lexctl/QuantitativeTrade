@@ -280,7 +280,7 @@ impl Market {
         self.shared_quotes(symbols, true).await
     }
 
-    pub(crate) async fn indications(&self, symbols:&[String],date:NaiveDate)->Result<Vec<(String,NaiveTime,f64)>,String>{
+    pub(crate) async fn indications(&self, symbols:&[String],date:NaiveDate)->Result<Vec<Indication>,String>{
         let url=format!("{}/q={}",self.urls.quotes,symbols.join(","));
         let bytes=self.get_bytes(&url,&[]).await?;
         Ok(encoding_rs::GBK.decode(&bytes).0.lines().filter_map(|line|indicative(line,date)).collect())
@@ -451,7 +451,15 @@ fn parse_factors(text: &str) -> Result<Vec<Factor>, String> {
 }
 
 /// `v_sh510300="1~name~510300~3.971~3.978~..";` on a line each.
-fn indicative(line:&str,date:NaiveDate)->Option<(String,NaiveTime,f64)> {
+pub(crate) struct Indication {
+    pub symbol: String,
+    pub time: NaiveTime,
+    pub price: f64,
+    pub matched: Option<i64>,
+    pub unmatched: Option<i64>,
+}
+
+fn indicative(line:&str,date:NaiveDate)->Option<Indication> {
     let (key,value)=line.trim().split_once('=')?;
     let symbol=key.strip_prefix("v_")?;
     let fields:Vec<_>=value.trim_matches(['"',';']).split('~').collect();
@@ -459,7 +467,45 @@ fn indicative(line:&str,date:NaiveDate)->Option<(String,NaiveTime,f64)> {
     let bid=fields.get(9)?.parse::<f64>().ok()?;
     let ask=fields.get(19)?.parse::<f64>().ok()?;
     if stamp.date()!=date || bid!=ask || !bid.is_finite() || bid<=0.0 {return None;}
-    Some((symbol.to_owned(),stamp.time(),bid))
+    let time = stamp.time();
+    let shares = |index: usize| {
+        let volume = fields.get(index)?.parse::<i64>().ok().filter(|value| *value >= 0)?;
+        volume.checked_mul(if is_star(symbol) { 1 } else { 100 })
+    };
+    let matched = shares(10).filter(|volume| *volume > 0 && Some(*volume) == shares(20));
+    let unpriced = [11, 21].iter().all(|index| fields[*index].parse::<f64>() == Ok(0.0));
+    let unmatched = match (matched, unpriced, shares(12), shares(22)) {
+        (Some(_), true, Some(buy), Some(0)) if buy > 0 => Some(buy),
+        (Some(_), true, Some(0), Some(sell)) if sell > 0 => Some(-sell),
+        _ => None,
+    };
+    Some(Indication { symbol: symbol.to_owned(), time, price: bid, matched, unmatched })
+}
+
+#[test]
+fn auction_imbalance_requires_one_sided_unpriced_remainder() {
+    let mut fields = ["0"; 31];
+    fields[9] = "10";
+    fields[19] = "10";
+    fields[10] = "120";
+    fields[20] = "120";
+    fields[12] = "30";
+    fields[30] = "20261229092457";
+    let date = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+    let parse = |values: &[&str], symbol: &str| {
+        indicative(&format!("v_{symbol}=\"{}\";", values.join("~")), date).unwrap()
+    };
+    let buy = parse(&fields, "sh600001");
+    assert_eq!(buy.unmatched, Some(3000));
+    assert_eq!(buy.matched, Some(12000));
+    fields[22] = "60";
+    assert!(parse(&fields, "sh600001").unmatched.is_none());
+    fields[12] = "0";
+    let sell = parse(&fields, "sh688001");
+    assert_eq!(sell.unmatched, Some(-60));
+    assert_eq!(sell.matched, Some(120));
+    fields[21] = "10.01";
+    assert!(parse(&fields, "sh688001").unmatched.is_none());
 }
 
 fn parse_quotes(text: &str) -> Result<Vec<Quote>, String> {

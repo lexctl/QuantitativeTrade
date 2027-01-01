@@ -92,6 +92,27 @@ fn popularity_opens_from_market_and_filters_themes() {
     assert!(app.screen().shows("-1.20%"));
 }
 
+#[test]
+fn opens_watch_auction_with_estimated_imbalance() {
+    let mut fixture = connect(vec![
+        health(), ("GET /watchlist", 200, json!([])),
+        (INDICES_ROUTE, 200, indices()),
+        ("GET /watchlist/auction", 200, json!({
+            "date":"2026-12-28", "updated":"09:28:43", "locked":true,
+            "indices":[], "missing":["sz000001"],
+            "rows":[{"name":"浦发银行", "symbol":"sh600000", "time":"09:25:01",
+                "open":10.2, "change_pct":2.0, "amount":1000000, "score":4.6,
+                "imbalance":{"time":"09:24:57", "matched":10000, "unmatched":3000}}]
+        })),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("竞价明细").unwrap();
+    app.press("竞价明细").unwrap();
+    app.wait_for("规则 +4.60").unwrap();
+    app.wait_for("09:24:57 估算余买 3000 股 · 占匹配量 30.0%").unwrap();
+    app.wait_for("2026-12-28 09:28:43 · 已锁榜 · 已排 1 / 2\n缺竞价报价  sz000001").unwrap();
+}
+
 fn etf_quote() -> Value {
     json!({
         "symbol": "sh510300",
@@ -474,6 +495,16 @@ fn resizing_reflows_navigation_and_market_without_losing_the_query() {
 fn shows_indices_and_the_watchlist() {
     let mut fixture = connect(vec![
         health(),
+        ("GET /watchlist/auction", 200, json!({
+            "date":"2026-12-28", "updated":"09:28:43", "locked":true,
+            "indices":[], "missing":[],
+            "rows":[
+                {"name":"平安银行", "symbol":"sz000001", "time":"09:25:00",
+                 "open":11.2, "change_pct":1.0, "amount":1000000, "score":2.5, "ai_score":86},
+                {"name":"沪深300ETF", "symbol":"sh510300", "time":"09:25:03",
+                 "open":4.1, "change_pct":-1.0, "amount":2000000, "score":-1.7, "ai_score":32}
+            ]
+        })),
         ("GET /watchlist", 200, json!(["sh510300", "sz000001"])),
         (
             "GET /quotes?symbols=sh510300,sz000001",
@@ -499,6 +530,15 @@ fn shows_indices_and_the_watchlist() {
     assert!(app.screen().shows("平安银行"));
     assert!(app.screen().shows("11.20"));
     assert!(app.screen().shows("-0.88%"));
+    app.wait_for("AI 86").unwrap();
+    app.wait_for("AI 32").unwrap();
+    app.wait_for("▼").unwrap();
+    let top = |label| app.screen().layout(label).unwrap().unwrap().bounds.origin.y;
+    assert!(top("平安银行") < top("沪深300ETF"));
+    app.press("竞价强弱").unwrap();
+    app.wait_for("▲").unwrap();
+    let top = |label| app.screen().layout(label).unwrap().unwrap().bounds.origin.y;
+    assert!(top("沪深300ETF") < top("平安银行"));
     app.press("现价").unwrap();
     app.wait_for("▼").unwrap();
     let top = |label| app.screen().layout(label).unwrap().unwrap().bounds.origin.y;
@@ -666,6 +706,12 @@ fn searches_then_adds_to_the_watchlist() {
 fn opens_a_detail_and_goes_back_to_the_list() {
     let mut fixture = connect(vec![
         health(),
+        ("GET /charts/sh510300/auction", 200, json!({
+            "date":"2026-12-28", "confirmed_at":"09:25:03", "points":[
+                {"time":"09:24:57", "price":4.118,"matched":2300,"unmatched":-200},
+                {"time":"09:25:00", "price":4.121,"matched":2600}
+            ]
+        })),
         ("GET /watchlist", 200, json!(["sh510300"])),
         ("GET /quotes?symbols=sh510300", 200, json!([etf_quote()])),
         (INDICES_ROUTE, 200, indices()),
@@ -678,6 +724,9 @@ fn opens_a_detail_and_goes_back_to_the_list() {
     app.wait_for("日K线").unwrap();
     app.wait_for("2026-12-28").unwrap();
     app.wait_for("2026-12-28 10:15:19").unwrap();
+    app.wait_for("集合竞价分时").unwrap();
+    app.wait_for("id:auction-chart").unwrap();
+    app.wait_for("09:25:00  开盘 4.121 · 成交 2600 股").unwrap();
     assert!(app.screen().shows("今开"));
     assert!(app.screen().shows("4.121"));
     assert!(app.screen().shows("4.203"));

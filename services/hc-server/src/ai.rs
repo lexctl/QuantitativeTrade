@@ -51,7 +51,7 @@ impl Model {
         self
     }
 
-    async fn chat(&self, instructions: &str, messages: &[Message]) -> Result<String, String> {
+    pub(crate) async fn chat(&self, instructions: &str, messages: &[Message]) -> Result<String, String> {
         let mut request = self
             .client
             .post(self.protocol.endpoint(&self.base_url))

@@ -5,6 +5,7 @@ use quant_core::{series::Series, strategy::Evaluator};
 
 use super::*;
 use crate::store::alerts::{Alert, Monitor, PriceWatch, Trigger};
+use crate::store::auction;
 
 #[derive(Serialize)]
 pub(super) struct Inbox {
@@ -114,6 +115,24 @@ pub(super) async fn read_event(State(services): Shared, Path(id): Path<i64>) -> 
 }
 
 pub(super) fn start(weak: Weak<Services>) {
+    let auctions = weak.clone();
+    tokio::spawn(async move {
+        loop {
+            let Some(services) = auctions.upgrade() else { break };
+            let now = beijing(unix_now());
+            if (auction::sampling(now) || auction::window(now) && now.time() < auction::cutoff())
+                && let Err(error) = scan_auction(&services, now).await
+            {
+                eprintln!("auction: {error}");
+            }
+            drop(services);
+            let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let step = if auction::sampling(now) && now.minute() == 24 && now.second() >= 45 { 1 } else { 3 };
+            let delay = Duration::from_secs(step - elapsed.as_secs() % step)
+                - Duration::from_nanos(elapsed.subsec_nanos().into());
+            tokio::time::sleep(delay).await;
+        }
+    });
     let prices = weak.clone();
     tokio::spawn(async move {
         let mut clock = tokio::time::interval(Duration::from_secs(3));
@@ -125,11 +144,6 @@ pub(super) fn start(weak: Weak<Services>) {
                 break;
             };
             let now = beijing(unix_now());
-            if crate::store::auction::window(now)
-                && let Err(error) = scan_auction(&services, now.date()).await
-            {
-                eprintln!("auction: {error}");
-            }
             if trading(now)
                 && let Err(error) = scan_prices(&services, &mut tracker).await
             {
@@ -167,12 +181,35 @@ pub(super) fn trading(now: NaiveDateTime) -> bool {
         && matches!(now.hour()*60+now.minute(),570..=690 | 780..=900)
 }
 
-async fn scan_auction(services: &Services, date: NaiveDate) -> rusqlite::Result<()> {
-    let symbols = services.store.watchlist()?;
+async fn scan_auction(services: &Services, now: NaiveDateTime) -> rusqlite::Result<()> {
+    let mut symbols = services.store.watchlist()?;
+    symbols.retain(|symbol| !auction::index(symbol));
+    collect_auction(services, now, &symbols).await
+}
+
+pub(super) async fn collect_auction(services: &Services, now: NaiveDateTime, symbols: &[String]) -> rusqlite::Result<()> {
+    let timeout = Duration::from_secs(4);
     for batch in symbols.chunks(MAX_SYMBOLS) {
-        if let Ok(Ok(quotes)) = tokio::time::timeout(Duration::from_secs(4), services.market.quotes(batch)).await {
-            services.store.record_auction(date, &quotes)?;
+        if auction::sampling(now) {
+            let end = now.date().and_hms_opt(9,25,0).unwrap().and_utc().timestamp() - 8 * 3600;
+            let until_match = (UNIX_EPOCH + Duration::from_secs(end as u64))
+                .duration_since(SystemTime::now()).unwrap_or_default();
+            let timeout = timeout.min(until_match.saturating_sub(Duration::from_millis(50)));
+            let request = services.market.indications(batch, now.date());
+            if let Ok(Ok(entries)) = tokio::time::timeout(timeout, request).await {
+                let received = beijing(unix_now());
+                if auction::sampling(received) {
+                    services.store.record_indications(received, &entries)?;
+                }
+            }
+        } else {
+            let quotes = tokio::time::timeout(timeout, services.market.scan_quotes(batch))
+                .await.ok().and_then(Result::ok).unwrap_or_default();
+            services.store.record_auction(beijing(unix_now()), &quotes)?;
         }
+    }
+    if symbols.is_empty() && auction::window(now) {
+        services.store.record_auction(now, &[])?;
     }
     Ok(())
 }

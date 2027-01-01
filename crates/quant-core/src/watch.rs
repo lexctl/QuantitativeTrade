@@ -3,6 +3,69 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuctionSeries {
+    pub date: NaiveDate,
+    pub points: Vec<AuctionPoint>,
+    pub confirmed_at: Option<NaiveTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuctionPoint {
+    pub time: NaiveTime,
+    pub price: f64,
+    pub matched: Option<i64>,
+    pub unmatched: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuctionBoard {
+    pub date: NaiveDate,
+    pub updated: Option<NaiveTime>,
+    pub locked: bool,
+    pub rows: Vec<AuctionStock>,
+    pub missing: Vec<String>,
+    pub indices: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuctionStock {
+    pub symbol: String,
+    pub name: String,
+    pub time: NaiveTime,
+    pub open: f64,
+    pub change_pct: f64,
+    pub amount: f64,
+    pub lift_pct: Option<f64>,
+    pub imbalance: Option<AuctionImbalance>,
+    pub baseline: Option<NaiveDate>,
+    pub amount_pct: Option<f64>,
+    pub score: f64,
+    pub ai_score: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuctionImbalance {
+    pub time: NaiveTime,
+    pub matched: i64,
+    pub unmatched: i64,
+}
+
+impl AuctionImbalance {
+    pub fn ratio(&self) -> f64 {
+        self.unmatched as f64 / self.matched as f64
+    }
+}
+
+impl AuctionStock {
+    pub fn strength(&self) -> f64 {
+        let pressure = self.imbalance.as_ref().map_or(0.0, |value| value.ratio().clamp(-1.0, 1.0));
+        let direction = self.change_pct + self.lift_pct.unwrap_or_default() + pressure;
+        let activity = 1.0 + self.amount_pct.unwrap_or_default().sqrt();
+        (direction * activity * 100.0).round() / 100.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WatchAnalysis {
     pub id: u64,
     pub symbols: Vec<String>,

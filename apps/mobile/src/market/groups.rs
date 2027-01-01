@@ -326,6 +326,9 @@ pub(super) fn panel(session: Session, state: State) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .child(view().flex_1().child(selector(state, false)))
+                .child(link_button("竞价明细", NAVY, "watch-auction", state.idle, move || {
+                    state.auction_open.update(|open| *open = !*open);
+                }))
                 .child(link_button(
                     "自选管理",
                     NAVY,
@@ -463,19 +466,27 @@ fn visible(state: State) -> Vec<Quote> {
 }
 
 pub(super) fn list(session: Session, state: State) -> impl IntoElement {
-    let sort = crate::sorting::Sort::new();
+    let sort = crate::sorting::Sort(signal(Some(crate::sorting::Order {
+        column: 4,
+        descending: true,
+    })));
     let rows = move || sort.apply(visible(state), |order, left, right| match order.column {
         0 => order.cmp(&left.name, &right.name),
         1 => order.cmp(&left.symbol, &right.symbol),
         2 => order.cmp(&left.price, &right.price),
-        _ => order.cmp(&left.change_pct, &right.change_pct),
+        3 => order.cmp(&left.change_pct, &right.change_pct),
+        _ => order.optional(
+            state.auction.rank(&left.symbol).map(std::cmp::Reverse),
+            state.auction.rank(&right.symbol).map(std::cmp::Reverse),
+        ),
     });
     let header = view().flex_row().gap_2().items_center()
         .child(sort.heading(0, "名称", false))
         .child(sort.heading(1, "代码", false))
         .child(view().flex_1())
-        .child(view().w(px(80.0)).items_end().child(sort.heading(2, "现价", true)))
-        .child(view().w(px(80.0)).items_end().child(sort.heading(3, "涨跌幅", true)));
+        .child(view().w(px(60.0)).items_end().child(sort.heading(2, "现价", true)))
+        .child(view().w(px(58.0)).items_end().child(sort.heading(3, "涨跌幅", true)))
+        .child(view().w(px(76.0)).items_end().child(sort.heading(4, "竞价强弱", true)));
     card(view().child(header).child(each(
         rows,
         |quote: &Quote| quote.symbol.clone(),

@@ -102,6 +102,10 @@ CREATE TABLE IF NOT EXISTS auction_quotes (
 CREATE TABLE IF NOT EXISTS auction_reversals (
     date TEXT PRIMARY KEY, session TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS watch_indications (
+    date TEXT NOT NULL, symbol TEXT NOT NULL, time TEXT NOT NULL, price REAL NOT NULL,
+    matched INTEGER, unmatched INTEGER, PRIMARY KEY(date,symbol,time)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS market_index (
     date TEXT PRIMARY KEY, time TEXT NOT NULL, data TEXT NOT NULL
 );
@@ -170,6 +174,9 @@ impl Store {
         // Safe with WAL, and saves a disk flush for each of 7000 histories.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.execute_batch(SCHEMA)?;
+        if !connection.column_exists(None, "auction_quotes", "open_price")? {
+            connection.execute_batch("ALTER TABLE auction_quotes ADD COLUMN open_price REAL")?;
+        }
         connection.execute_batch(briefing::SCHEMA)?;
         connection.execute_batch(radar::SCHEMA)?;
         connection.execute_batch(popularity::SCHEMA)?;
@@ -178,6 +185,9 @@ impl Store {
             "UPDATE screen_drafts SET status='failed', error='服务重启，请重试' WHERE status='running'",
             [],
         )?;
+        if !connection.column_exists(None, "auction_quotes", "open_volume")? {
+            connection.execute_batch("ALTER TABLE auction_quotes ADD COLUMN open_volume INTEGER")?;
+        }
         if !connection.column_exists(None, "monitors", "delay_seconds")? {
             connection.execute_batch("ALTER TABLE monitors ADD COLUMN delay_seconds INTEGER")?;
         }

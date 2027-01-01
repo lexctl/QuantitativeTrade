@@ -1,4 +1,5 @@
 mod alerts;
+mod auction_ai;
 mod pulse;
 mod turnover;
 mod popularity;
@@ -209,6 +210,7 @@ pub fn routes(services: Arc<Services>) -> Router {
         ticks::start_archive(Arc::downgrade(recorder));
     }
     alerts::start(Arc::downgrade(&services));
+    auction_ai::start(Arc::downgrade(&services));
     reversal::start(Arc::downgrade(&services));
     pulse::start(Arc::downgrade(&services));
     Router::new()
@@ -233,7 +235,9 @@ pub fn routes(services: Arc<Services>) -> Router {
         .route("/api/v1/research/batch", post(ticks::batch))
         .route("/api/v1/research/review", post(ticks::review))
         .route("/api/v1/charts/{symbol}", get(chart))
+        .route("/api/v1/charts/{symbol}/auction", get(auction_series))
         .route("/api/v1/watchlist", get(watchlist).put(set_watchlist))
+        .route("/api/v1/watchlist/auction", get(watch_auction))
         .route("/api/v1/watchlist/groups", get(groups).post(edit_groups))
         .route("/api/v1/watchlist/analysis", post(watch_analysis::start))
         .route("/api/v1/watchlist/analysis/{id}", get(watch_analysis::get))
@@ -339,6 +343,10 @@ async fn quotes(State(services): Shared, Query(query): Query<Symbols>) -> Reply<
         .map_err(|error| ApiError(StatusCode::BAD_GATEWAY, error))
 }
 
+async fn watch_auction(State(services): Shared) -> Reply<quant_core::watch::AuctionBoard> {
+    Ok(Json(services.store.watch_auction(beijing(unix_now()))?))
+}
+
 async fn watchlist(State(services): Shared) -> Reply<Vec<String>> {
     Ok(Json(services.store.watchlist()?))
 }
@@ -380,6 +388,18 @@ struct Chart {
     low: Vec<f64>,
     close: Vec<f64>,
     volume: Vec<i64>,
+}
+
+async fn auction_series(State(services): Shared, Path(symbol): Path<String>) -> Reply<quant_core::watch::AuctionSeries> {
+    use crate::store::auction;
+    check_market_symbol(&symbol)?;
+    let now = beijing(unix_now());
+    if (auction::sampling(now) || auction::window(now) && now.time() < auction::cutoff())
+        && !auction::index(&symbol) && !services.store.watchlist()?.contains(&symbol)
+    {
+        alerts::collect_auction(&services, now, std::slice::from_ref(&symbol)).await?;
+    }
+    Ok(Json(services.store.auction_series(now.date(), &symbol)?))
 }
 
 async fn chart(

@@ -3,6 +3,8 @@
 
 mod chart;
 mod analysis;
+mod auction;
+mod auction_chart;
 mod intraday;
 mod ths;
 pub(crate) mod pulse;
@@ -73,6 +75,8 @@ impl Task {
 #[derive(Clone, Copy)]
 pub struct State {
     analysis: analysis::Assistant,
+    auction_open: Signal<bool>,
+    auction: auction::Ranking,
     groups: groups::Groups,
     started: Signal<bool>,
     indices: Signal<Part<Vec<Quote>>>,
@@ -116,6 +120,8 @@ impl State {
     pub fn new() -> Self {
         Self {
             analysis: analysis::Assistant::new(),
+            auction_open: signal(false),
+            auction: auction::Ranking::new(),
             groups: groups::Groups::new(),
             started: signal(false),
             indices: signal(Part::Loading),
@@ -610,6 +616,7 @@ fn search_row(session: Session, state: State, query_ref: ElementRef) -> impl Int
 }
 
 fn watch_panel(session: Session, state: State, query_ref: ElementRef) -> impl IntoElement {
+    auction::refresh(session, state.auction);
     spawn(async move {
         loop {
             timer(quote_interval()).await;
@@ -665,6 +672,7 @@ fn watch_panel(session: Session, state: State, query_ref: ElementRef) -> impl In
         )
         .child(when(move || state.analysis.open.get(), move || analysis::panel(session, state)))
         .child(groups::panel(session, state))
+        .child(when(move || state.auction_open.get(), move || auction::panel(session, state.auction)))
         .child(notice(state.watch_task))
         .child(
             when(
@@ -745,6 +753,7 @@ fn empty_watch(state: State, query_ref: ElementRef) -> impl IntoElement {
 
 fn watch_row(session: Session, state: State, quote: ReadSignal<Quote>) -> impl IntoElement {
     let symbol = quote.with_untracked(|quote| quote.symbol.clone());
+    let score = move || quote.with(|row| state.auction.score(&row.symbol));
     view()
         .test_id(&format!("row-{symbol}"))
         .role(AccessibilityRole::Button)
@@ -781,7 +790,7 @@ fn watch_row(session: Session, state: State, quote: ReadSignal<Quote>) -> impl I
         )
         .child(
             text(move || quote.with(|quote| format_price(&quote.symbol, quote.price)))
-                .w(px(80.0))
+                .w(px(60.0))
                 .text_right()
                 .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -790,12 +799,21 @@ fn watch_row(session: Session, state: State, quote: ReadSignal<Quote>) -> impl I
         )
         .child(
             text(move || quote.with(|quote| format_percent(quote.change_pct)))
-                .w(px(64.0))
+                .w(px(58.0))
                 .text_right()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .tabular_nums()
                 .text_color(move || paint(quote.with(|quote| trend(quote.change_pct)))),
+        )
+        .child(
+            text(move || score().map_or_else(|| "—".to_owned(), |value| value.0))
+                .w(px(76.0))
+                .text_right()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tabular_nums()
+                .text_color(move || paint(score().map_or(MUTED, |value| trend(value.1)))),
         )
 }
 
@@ -1067,6 +1085,9 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
                         quote_card(session, state, &instrument),
                         chart_card(session, state, replay),
                     ))
+                    .when(!index && !instrument.symbol.starts_with("sh000") && !instrument.symbol.starts_with("sz399"), |page| {
+                        page.child(auction_chart::panel(session, instrument.symbol.clone()))
+                    })
                     .child(when(
                         move || !index && state.period.get() != chart::INTRADAY,
                         move || order_book(state),
