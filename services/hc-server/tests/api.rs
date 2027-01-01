@@ -30,6 +30,7 @@ const TOKEN: &str = "test-token-test-token-test-token-0";
 /// Stands in for the market sources and the model.
 #[derive(Default)]
 struct Upstream {
+    quote_requests: Mutex<Vec<String>>,
     /// The model's next replies, in order.
     replies: Mutex<Vec<String>>,
     /// What the model was sent.
@@ -118,7 +119,8 @@ async fn anthropic_messages_drafts_a_valid_strategy() {
 }
 
 /// A line per symbol asked for, with the fields the server reads.
-async fn quote_lines(Path(query): Path<String>) -> String {
+async fn quote_lines(State(source):State<Arc<Upstream>>,Path(query): Path<String>) -> String {
+    source.quote_requests.lock().unwrap().push(query.clone());
     let line = |symbol: &str| {
         let mut fields = vec!["1"; 50];
         (fields[1], fields[30]) = ("ETF", "20261228161435");
@@ -232,6 +234,102 @@ impl Fixture {
 
 fn dual_ma() -> Value {
     serde_json::to_value(template::dual_ma("sh510300")).unwrap()
+}
+
+#[tokio::test]
+async fn watchlist_keeps_ths_indices_in_groups_and_quotes_them_in_order() {
+    let fixture = Fixture::new(&[]).await;
+    let path = "/api/v1/watchlist/groups";
+    let symbols = json!(["883900", "sh600519"]);
+    fixture.post(path, json!({"action":"create","name":"关注"})).await;
+    let edit = json!({"action":"add", "group":"关注", "symbols":symbols});
+    assert_eq!(fixture.post(path, edit).await.1["groups"]["关注"], symbols);
+    assert_eq!(fixture.get("/api/v1/watchlist").await.1, symbols);
+    let (status, rows) = fixture.get("/api/v1/quotes?symbols=883900,sh600519").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rows[0]["symbol"], "883900");
+    assert_eq!(rows[0]["price"], 102.0);
+    assert_eq!(rows[0]["change_pct"], 2.0);
+    assert_eq!(rows[1]["symbol"], "sh600519");
+    let remove = json!({"action":"unwatch","symbols":["883900"]});
+    assert_eq!(fixture.post(path, remove).await.1["groups"]["关注"], json!(["sh600519"]));
+    let put = |list: Value| fixture.send(TOKEN, Method::PUT, "/api/v1/watchlist", list);
+    assert_eq!(put(json!(["883958"])).await.1, json!(["883958"]));
+    assert_eq!(put(json!(["88abcd"])).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn unwatch_removes_only_selected_symbols_from_every_group() {
+    let fixture = Fixture::new(&[]).await;
+    let path = "/api/v1/watchlist/groups";
+    for name in ["关注", "银行"] {
+        fixture
+            .post(path, json!({"action":"create","name":name}))
+            .await;
+        fixture
+            .post(
+                path,
+                json!({"action":"add","group":name,"symbols":["sh600000","sz000001","sh510300"]}),
+            )
+            .await;
+    }
+    let remove = json!({"action":"unwatch","symbols":["sh600000","sh510300"]});
+    let expected =
+        json!({"symbols":["sz000001"],"groups":{"关注":["sz000001"],"银行":["sz000001"]}});
+    assert_eq!(fixture.post(path, remove.clone()).await.1, expected);
+    assert_eq!(fixture.post(path, remove).await.1, expected);
+    assert_eq!(fixture.get(path).await.1, expected);
+    fixture
+        .post(path, json!({"action":"unwatch","symbols":["sz000001"]}))
+        .await;
+    assert_eq!(
+        fixture.get(path).await.1,
+        json!({"symbols":[],"groups":{"关注":[],"银行":[]}})
+    );
+}
+
+#[tokio::test]
+async fn watch_analysis_uses_all_symbols_and_the_custom_prompt() {
+    let fixture = Fixture::new(&["<think>内部</think>强弱分析".into()]).await;
+    let path = "/api/v1/watchlist/analysis";
+    let body = json!({"prompt":"按换手率比较"});
+    assert_eq!(
+        fixture.post(path, body.clone()).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let symbols = ["sh600000".to_string(), "sz000001".to_string()];
+    fixture.store.set_watchlist(&symbols).unwrap();
+    for prompt in [" ".to_owned(), "字".repeat(2001)] {
+        assert_eq!(
+            fixture.post(path, json!({"prompt":prompt})).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let (status, run) = fixture.post(path, body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    assert_eq!(run["symbols"], json!(symbols));
+    fixture.store.set_watchlist(&[]).unwrap();
+    for _ in 0..500 {
+        let (_, result) = fixture.get(&format!("{path}/{}", run["id"])).await;
+        assert!(result["error"].is_null(), "{result}");
+        if !result["report"].is_null() {
+            assert_eq!(result["report"], "强弱分析");
+            let prompts = fixture.upstream.prompts.lock().unwrap();
+            let content = prompts[0]["messages"][1]["content"].as_str().unwrap();
+            for expected in [
+                "按换手率比较",
+                "sh600000",
+                "sz000001",
+                "成交额",
+                "2026-12-28",
+            ] {
+                assert!(content.contains(expected), "{content}");
+            }
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("watch analysis did not finish");
 }
 
 #[tokio::test]
@@ -604,6 +702,22 @@ async fn drafts_fail_with_a_reason() {
 }
 
 #[tokio::test]
+async fn concurrent_quotes_share_the_same_symbol() {
+    let fixture=Fixture::new(&[]).await;
+    let first=fixture.get("/api/v1/quotes?symbols=sh600519,sz000001");
+    let second=fixture.get("/api/v1/quotes?symbols=sz000001,sh600519");
+    let ((_,left),(_,right))=tokio::join!(first,second);
+    assert_eq!(left[0]["symbol"],"sh600519");
+    assert_eq!(right[0]["symbol"],"sz000001");
+    assert_eq!(left[0],right[1]);
+    let (_,partial)=fixture.get("/api/v1/quotes?symbols=sh600519,sz000002").await;
+    assert_eq!(partial[0],left[0]);
+    let requests=fixture.upstream.quote_requests.lock().unwrap();
+    assert_eq!(requests.iter().filter(|query|query.contains("sh600519")).count(),1);
+    assert!(requests.iter().any(|query|query=="q=sz000002"));
+}
+
+#[tokio::test]
 async fn quotes_come_in_the_order_asked_for() {
     let fixture = Fixture::new(&[]).await;
     let (status, quotes) = fixture
@@ -613,6 +727,18 @@ async fn quotes_come_in_the_order_asked_for() {
     assert_eq!(quotes[0]["symbol"], "sh600519");
     assert_eq!(quotes[1]["symbol"], "sh510300");
     let (status, _) = fixture.get("/api/v1/quotes?symbols=sh600519,x/../y").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn beijing_quotes_and_charts_are_read_only() {
+    let fixture = Fixture::new(&[]).await;
+    let (status, quotes) = fixture.get("/api/v1/quotes?symbols=bj920000").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(quotes[0]["symbol"], "bj920000");
+    assert_eq!(fixture.get("/api/v1/charts/bj920000").await.0, StatusCode::OK);
+    assert_eq!(fixture.get("/api/v1/quotes?symbols=bj92abcd").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = fixture.send(TOKEN, Method::PUT, "/api/v1/watchlist", json!(["bj920000"])).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 

@@ -15,6 +15,7 @@ pub const DATA: &str = "M4 6c0-5 16-5 16 0s-16 5-16 0v12c0 5 16 5 16 0V6M4 12c0 
 pub const FORWARD: &str = "M9 5l7 7-7 7";
 pub const BACK: &str = "M15 5l-7 7 7 7";
 pub const SEARCH: &str = "M18 11a7 7 0 1 1-14 0 7 7 0 1 1 14 0M16 16l5 5";
+pub const RADAR: &str = "M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12l8-8M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0";
 pub const STAR: &str = "M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.7l6.2-.9z";
 pub const CLOSE: &str = "M6 6l12 12M18 6L6 18";
 

@@ -48,6 +48,42 @@ fn switches_between_watchlist_financials_and_daily() {
         app.wait_for(tab).unwrap();
         app.press(tab).unwrap();
         app.wait_for(expected).unwrap();
+        if tab == "财报" {
+            app.press(expected).unwrap();
+            app.press(expected).unwrap();
+            app.wait_for("id:back").unwrap();
+            app.wait_for("bj920001").unwrap();
+            app.press("id:back").unwrap();
+            app.wait_for(expected).unwrap();
+        }
+    }
+}
+
+#[test]
+fn watch_and_signal_rows_return_to_the_same_review() {
+    let snapshot = json!({
+        "date":"2026-12-28", "stocks":{"up":2,"down":4,"flat":1,"amount_yi":55.0},
+        "etfs":{"up":1,"down":0,"flat":0,"amount_yi":12.0},
+        "watch":[{"symbol":"sh600000","name":"浦发银行","price":10.0,"change":1.0}],
+        "missing":[], "buys":1, "sells":0,
+        "signals":[{"symbol":"sz000001","strategy":"测试策略","version":1,"minutes":5,
+            "time":"10:05:00","side":"buy","price":11.0,"to_close_pct":2.0}]
+    });
+    let mut fixture = connect(vec![
+        health(),
+        ("GET /reviews", 200, json!({"snapshot":snapshot,"history":[]})),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("id:tab-review").unwrap();
+    app.press("id:tab-review").unwrap();
+    for (row, symbol) in [("浦发银行", "sh600000"), ("测试策略 · 第 1 版 · 5 分钟", "sz000001")] {
+        app.wait_for(row).unwrap();
+        app.press(row).unwrap();
+        app.press(row).unwrap();
+        app.wait_for("id:back").unwrap();
+        app.wait_for(symbol).unwrap();
+        app.press("id:back").unwrap();
+        app.wait_for(row).unwrap();
     }
 }
 

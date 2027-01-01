@@ -27,6 +27,7 @@ struct Feed {
     term: Signal<String>,
     filter: Signal<String>,
     offset: Signal<usize>,
+    sort: crate::sorting::Sort,
     page: Signal<Page>,
     busy: Signal<bool>,
     message: Signal<String>,
@@ -54,10 +55,14 @@ impl Feed {
             .bytes()
             .map(|byte| format!("%{byte:02X}"))
             .collect::<String>();
-        let url = format!(
+        let mut url = format!(
             "/briefing?kind={}&term={encoded}&offset={offset}",
             self.kind
         );
+        if let Some(order) = self.sort.0.get_untracked() {
+            let column = ["published", "title", "symbol"][order.column];
+            url.push_str(&format!("&column={column}&descending={}", order.descending));
+        }
         self.session
             .act(self.busy, self.message, "更新中…", async move {
                 if generate {
@@ -72,7 +77,7 @@ impl Feed {
     }
 }
 
-pub(super) fn page(session: Session, index: usize) -> impl IntoElement {
+pub(super) fn page(session: Session, index: usize, tab: Signal<usize>) -> impl IntoElement {
     let kind = ["daily", "watch", "financial", "important", "daily"][index];
     let feed = Feed {
         session,
@@ -80,31 +85,34 @@ pub(super) fn page(session: Session, index: usize) -> impl IntoElement {
         term: signal(String::new()),
         filter: signal(String::new()),
         offset: signal(0),
+        sort: crate::sorting::Sort::new(),
         page: signal(Page::default()),
         busy: signal(false),
         message: signal(String::new()),
     };
     feed.load(0, false);
     let daily = kind == "daily";
+    let label = ["", "自选公告", "全市场财报", "重点事件", "盘后报告"][index];
+    let actions = view()
+        .flex_row()
+        .gap_2()
+        .child(when(
+            move || daily,
+            move || theme::header_primary("生成今日", feed.busy, move || feed.load(0, true)),
+        ))
+        .child(theme::header_button("刷新", feed.busy, move || feed.load(0, false)));
     view()
         .flex_1()
-        .p_4()
+        .child(review_header(session, tab, label, actions))
+        .child(feed_content(feed, daily))
+}
+
+fn feed_content(feed: Feed, daily: bool) -> impl IntoElement {
+    view()
+        .flex_1()
+        .px_4()
+        .py_3()
         .gap_2()
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .items_center()
-                .child(heading(
-                    ["", "自选公告", "全市场财报", "重点事件", "盘后报告"][index],
-                ))
-                .child(view().flex_1())
-                .child(when(
-                    move || daily,
-                    move || secondary("生成今日", feed.busy, move || feed.load(0, true)),
-                ))
-                .child(secondary("刷新", feed.busy, move || feed.load(0, false))),
-        )
         .child(when(
             move || !daily,
             move || {
@@ -112,7 +120,7 @@ pub(super) fn page(session: Session, index: usize) -> impl IntoElement {
                     .flex_row()
                     .gap_2()
                     .child(
-                        view().flex_1().child(hc_ui::field(
+                        view().flex_1().child(crate::theme::field(
                             nsh_base::input()
                                 .test_id("briefing-term")
                                 .placeholder("代码、简称、报告期或关键词")
@@ -130,6 +138,17 @@ pub(super) fn page(session: Session, index: usize) -> impl IntoElement {
                     .gap_2()
                     .child(muted(move || feed.page.with(|page| page.status.clone())))
                     .child(when(
+                        move || !feed.busy.get() && feed.page.with(|page| !page.items.is_empty()),
+                        move || {
+                            let mut columns = view().flex_row().gap_3();
+                            for (index, name) in ["发布时间", "标题", "股票代码"].into_iter().enumerate() {
+                                if daily && index == 2 { continue; }
+                                columns = columns.child(feed.sort.heading_with(index, name, index == 0, move || feed.load(0, false)));
+                            }
+                            columns
+                        },
+                    ))
+                    .child(when(
                         move || !feed.busy.get() && feed.page.with(|page| page.items.is_empty()),
                         move || muted("暂无记录"),
                     ))
@@ -140,6 +159,10 @@ pub(super) fn page(session: Session, index: usize) -> impl IntoElement {
                             let copied = signal(false);
                             card(
                                 view()
+                                    .on_press(crate::market::stock_press(feed.session, move || {
+                                        let symbol = item.with_untracked(|row| row.symbol.clone());
+                                        crate::server::Instrument { name: symbol.clone(), symbol }
+                                    }))
                                     .gap_2()
                                     .child(muted(move || {
                                         item.with(|row| {
@@ -149,7 +172,7 @@ pub(super) fn page(session: Session, index: usize) -> impl IntoElement {
                                     .child(
                                         text(move || item.with(|row| row.title.clone()))
                                             .text_color(move || {
-                                                hc_ui::paint(if item.with(|row| row.important) {
+                                                crate::theme::paint(if item.with(|row| row.important) {
                                                     AMBER
                                                 } else {
                                                     INK
@@ -179,7 +202,7 @@ pub(super) fn page(session: Session, index: usize) -> impl IntoElement {
                                                             "复制来源链接"
                                                         }
                                                     })
-                                                    .text_color(MINT),
+                                                    .text_color(NAVY),
                                                 )
                                         },
                                     )),
@@ -242,7 +265,7 @@ pub(crate) fn banner(session: Session) -> impl IntoElement {
                 .p_3()
                 .gap_2()
                 .items_center()
-                .bg(hc_ui::RAISED)
+                .bg(crate::theme::RAISED)
                 .child(
                     view()
                         .flex_1()

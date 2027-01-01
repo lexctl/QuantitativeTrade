@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use hc_ui::{
-    AMBER, FALL, INK, MINT, MUTED, RISE, card, heading, muted, primary, secondary, title, trend,
+use crate::theme::{
+    AMBER, FALL, INK, NAVY, MUTED, RISE, card, heading, muted, primary, secondary, self, trend,
 };
 use nsh_base::button;
 use nsh_core::prelude::*;
@@ -87,30 +87,33 @@ impl State {
 }
 
 pub fn page(session: Session) -> impl IntoElement {
-    if !session.health.get_untracked().briefing {
-        return original(session).into_element();
-    }
     let tab = signal(0usize);
-    view()
-        .flex_1()
-        .child(view().px_4().child(hc_ui::segmented(
-            &["复盘", "公告", "财报", "重点", "晚报"],
-            move || tab.get(),
-            move |index| tab.set(index),
-        )))
-        .child(
-            when(move || tab.get() == 0, move || original(session)).otherwise(move || {
-                each(
-                    move || vec![tab.get()],
-                    |index| *index,
-                    move |index, _| briefing::page(session, index.get_untracked()),
-                )
-            }),
-        )
-        .into_element()
+    view().flex_1().child(
+        when(move || tab.get() == 0, move || original(session, tab)).otherwise(move || {
+            each(
+                move || vec![tab.get()],
+                |index| *index,
+                move |index, _| briefing::page(session, index.get_untracked(), tab),
+            )
+        }),
+    )
 }
 
-fn original(session: Session) -> impl IntoElement {
+fn review_header(
+    session: Session,
+    tab: Signal<usize>,
+    label: &'static str,
+    actions: impl IntoElement,
+) -> impl IntoElement {
+    view()
+        .child(theme::header(label, actions))
+        .child(when(
+            move || session.health.with(|health| health.briefing),
+            move || theme::tabs(&["复盘", "公告", "财报", "重点", "晚报"], tab, move |index| tab.set(index)),
+        ))
+}
+
+fn original(session: Session, tab: Signal<usize>) -> impl IntoElement {
     let state = State {
         session,
         data: signal(ReviewPage::default()),
@@ -120,24 +123,27 @@ fn original(session: Session) -> impl IntoElement {
         history: signal(false),
     };
     state.load(Action::Refresh);
+    let actions = view()
+        .flex_row()
+        .gap_2()
+        .child(theme::header_primary("最新", state.busy, move || {
+            state.load(Action::Refresh)
+        }))
+        .child(theme::header_button("历史", state.busy, move || {
+            state.history.set(true)
+        }));
     view()
         .flex_1()
-        .p_4()
+        .child(review_header(session, tab, "收盘复盘", actions))
+        .child(review_content(state))
+}
+
+fn review_content(state: State) -> impl IntoElement {
+    view()
+        .flex_1()
+        .px_4()
+        .py_3()
         .gap_3()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(title("收盘复盘"))
-                .child(view().flex_1())
-                .child(secondary("最新", state.busy, move || {
-                    state.load(Action::Refresh)
-                }))
-                .child(secondary("历史", state.busy, move || {
-                    state.history.set(true)
-                })),
-        )
         .child(when(
             move || state.message.with(|value| !value.is_empty()),
             move || {
@@ -217,7 +223,7 @@ fn history(state: State) -> impl IntoElement {
                                         .flex_1()
                                         .truncate(),
                                 )
-                                .child(text(status).text_color(MINT)),
+                                .child(text(status).text_color(NAVY)),
                         ))
                 },
             )),
@@ -270,32 +276,22 @@ fn content(state: State, snapshot: Snapshot, review: Option<Review>) -> impl Int
     if snapshot.watch.is_empty() && snapshot.missing.is_empty() {
         watch = watch.child(muted("在市场页添加自选后可查看表现。"));
     }
-    for item in snapshot.watch {
-        let mut details = item.symbol;
-        if let Some(gap) = item.ma20_gap {
-            details.push_str(&format!(" · 距 MA20 {gap:+.2}%"));
-        }
-        if let Some(rsi) = item.rsi14 {
-            details.push_str(&format!(" · RSI14 {rsi:.1}"));
-        }
-        watch = watch.child(
-            view()
-                .gap_1()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(text(item.name).flex_1().truncate())
-                        .child(text(format!("{:.3}", item.price)).tabular_nums())
-                        .child(
-                            text(format!("{:+.2}%", item.change))
-                                .tabular_nums()
-                                .text_color(trend(item.change)),
-                        ),
-                )
-                .child(muted(details)),
-        );
+    if !snapshot.watch.is_empty() {
+        let sort = crate::sorting::Sort::new();
+        watch = watch.child(sort.headings(&[
+            ("名称", false), ("代码", false), ("收盘价", true), ("涨跌幅", true), ("距 MA20", true), ("RSI14", true),
+        ])).child(each(
+            move || sort.apply(snapshot.watch.clone(), |order, left, right| match order.column {
+                0 => order.cmp(&left.name, &right.name),
+                1 => order.cmp(&left.symbol, &right.symbol),
+                2 => order.cmp(&left.price, &right.price),
+                3 => order.cmp(&left.change, &right.change),
+                4 => order.optional(left.ma20_gap, right.ma20_gap),
+                _ => order.optional(left.rsi14, right.rsi14),
+            }),
+            |item| item.symbol.clone(),
+            move |item, _| watch_row(state, item.get_untracked()),
+        ));
     }
     if !snapshot.missing.is_empty() {
         watch = watch.child(muted(format!(
@@ -312,37 +308,94 @@ fn content(state: State, snapshot: Snapshot, review: Option<Review>) -> impl Int
         )));
     if !snapshot.signals.is_empty() {
         signals = signals.child(muted("最近 30 条 · 涨跌按触发价至收盘价计算"));
+        let sort = crate::sorting::Sort::new();
+        signals = signals.child(sort.headings(&[
+            ("时间", true), ("方向", false), ("代码", false), ("触发价", true), ("至收盘", true), ("策略", false), ("周期", true),
+        ])).child(each(
+            move || {
+                let rows = snapshot.signals.iter().cloned().enumerate().collect();
+                sort.apply(rows, |order, (_, left), (_, right)| match order.column {
+                    0 => order.cmp(&left.time, &right.time),
+                    1 => order.cmp(&left.side, &right.side),
+                    2 => order.cmp(&left.symbol, &right.symbol),
+                    3 => order.cmp(&left.price, &right.price),
+                    4 => order.optional(left.to_close_pct, right.to_close_pct),
+                    5 => order.cmp(&left.strategy, &right.strategy),
+                    _ => order.cmp(&left.minutes, &right.minutes),
+                })
+            },
+            |(index, _)| *index,
+            move |item, _| signal_row(state, item.get_untracked().1),
+        ));
     }
-    for item in snapshot.signals {
-        let (side, color) = if item.side == "buy" {
-            ("买点", RISE)
-        } else {
-            ("卖点", FALL)
-        };
-        let change = item
-            .to_close_pct
-            .map_or_else(|| "缺收盘价".into(), |value| format!("{value:+.2}%"));
-        let time = item.time.split_whitespace().last().unwrap_or_default();
-        signals = signals.child(
-            view()
-                .gap_1()
-                .child(
-                    text(format!(
-                        "{time}  {side}  {}  {:.3}  →  {change}",
-                        item.symbol, item.price
-                    ))
-                    .text_color(color)
-                    .text_size(px(14.0)),
-                )
-                .child(muted(format!(
-                    "{} · 第 {} 版 · {} 分钟",
-                    item.strategy, item.version, item.minutes
-                ))),
-        );
+    scroll().flex_1().child(crate::home::columns(
+        state.session.wide,
+        body,
+        view().gap_3().child(card(watch)).child(card(signals)),
+    ))
+}
+
+fn watch_row(state: State, item: quant_core::review::WatchItem) -> impl IntoElement {
+    let stock = crate::server::Instrument {
+        symbol: item.symbol.clone(),
+        name: item.name.clone(),
+    };
+    let mut details = item.symbol;
+    if let Some(gap) = item.ma20_gap {
+        details.push_str(&format!(" · 距 MA20 {gap:+.2}%"));
     }
-    scroll()
-        .flex_1()
-        .child(body.child(card(watch)).child(card(signals)))
+    if let Some(rsi) = item.rsi14 {
+        details.push_str(&format!(" · RSI14 {rsi:.1}"));
+    }
+        view()
+            .role(AccessibilityRole::Button)
+            .on_press(crate::market::stock_press(state.session, move || stock.clone()))
+            .gap_1()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(text(item.name).flex_1().truncate())
+                    .child(text(format!("{:.3}", item.price)).tabular_nums())
+                    .child(
+                        text(format!("{:+.2}%", item.change))
+                            .tabular_nums()
+                            .text_color(trend(item.change)),
+                    ),
+            )
+            .child(muted(details))
+}
+
+fn signal_row(state: State, item: quant_core::review::SignalReview) -> impl IntoElement {
+    let (side, color) = if item.side == "buy" {
+        ("买点", RISE)
+    } else {
+        ("卖点", FALL)
+    };
+    let change = item
+        .to_close_pct
+        .map_or_else(|| "缺收盘价".into(), |value| format!("{value:+.2}%"));
+    let time = item.time.split_whitespace().last().unwrap_or_default();
+    let symbol = item.symbol.clone();
+        view()
+            .role(AccessibilityRole::Button)
+            .on_press(crate::market::stock_press(state.session, move || {
+                crate::server::Instrument { symbol: symbol.clone(), name: symbol.clone() }
+            }))
+            .gap_1()
+            .child(
+                text(format!(
+                    "{time}  {side}  {}  {:.3}  →  {change}",
+                    item.symbol, item.price
+                ))
+                .text_color(color)
+                .text_size(px(14.0)),
+            )
+            .child(muted(format!(
+                "{} · 第 {} 版 · {} 分钟",
+                item.strategy, item.version, item.minutes
+            )))
 }
 
 fn breadth(name: &str, data: &Breadth) -> impl IntoElement {
@@ -397,7 +450,7 @@ fn analysis(report: &Analysis, model: &str) -> impl IntoElement {
                 .gap_1()
                 .child(
                     text(label)
-                        .text_color(MINT)
+                        .text_color(NAVY)
                         .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD),
                 )

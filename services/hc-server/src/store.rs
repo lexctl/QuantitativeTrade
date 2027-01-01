@@ -6,6 +6,9 @@ pub(crate) mod auction;
 mod auction_reversal;
 mod groups;
 mod pulse;
+mod breadth;
+pub(crate) mod popularity;
+mod radar;
 pub(crate) mod briefing;
 
 use std::{
@@ -21,6 +24,9 @@ use serde::Serialize;
 use crate::market::{Kind, Listing, MAX_BARS, MinuteBar};
 
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS market_turnover (
+    date TEXT PRIMARY KEY, previous TEXT, time TEXT NOT NULL, amounts TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bars (
     symbol TEXT NOT NULL, date TEXT NOT NULL,
     open INTEGER NOT NULL, high INTEGER NOT NULL, low INTEGER NOT NULL,
@@ -165,6 +171,8 @@ impl Store {
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.execute_batch(SCHEMA)?;
         connection.execute_batch(briefing::SCHEMA)?;
+        connection.execute_batch(radar::SCHEMA)?;
+        connection.execute_batch(popularity::SCHEMA)?;
         connection.execute("UPDATE sentiment_edits SET error='服务重启，请重试' WHERE proposal IS NULL AND error IS NULL", [])?;
         connection.execute(
             "UPDATE screen_drafts SET status='failed', error='服务重启，请重试' WHERE status='running'",

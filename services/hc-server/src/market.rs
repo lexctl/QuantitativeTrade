@@ -2,6 +2,7 @@
 //! official API, so every reply is checked before it is kept.
 
 mod sentiment;
+mod book;
 
 use std::{collections::HashMap, time::Duration};
 
@@ -113,10 +114,17 @@ pub struct Quote {
     pub pb: Option<f64>,
     /// In yuan.
     pub market_cap: Option<f64>,
+    #[serde(skip)]
+    pub limit_up: Option<f64>,
+    #[serde(skip)]
+    pub limit_down: Option<f64>,
+    #[serde(skip)]
+    pub volume_ratio: Option<f64>,
 }
 
 #[derive(Clone)]
 pub struct Market {
+    book: std::sync::Arc<book::Book>,
     sentiment: std::sync::Arc<sentiment::Cache>,
     client: Client,
     urls: Urls,
@@ -138,6 +146,7 @@ impl Market {
         Ok(Self {
             client,
             sentiment: Default::default(),
+            book: Default::default(),
             urls,
             pause,
         })
@@ -145,13 +154,28 @@ impl Market {
 
     /// Every sh/sz share and ETF: the two Sina list nodes, page by page.
     pub async fn universe(&self) -> Result<Vec<Listing>, String> {
+        self.listings(&[("hs_a",Kind::Stock),("etf_hq_fund",Kind::Etf)],false).await
+    }
+
+    pub(crate) async fn scan_symbols(&self) -> Result<Vec<String>,String> {
+        let stocks = self.listings(&[("hs_a",Kind::Stock)],true).await?;
+        let mut symbols = stocks.into_iter().map(|stock|stock.symbol).collect::<Vec<_>>();
+        symbols.sort();
+        symbols.dedup();
+        if symbols.is_empty() {
+            return Err("沪深北名单为空".into());
+        }
+        Ok(symbols)
+    }
+
+    async fn listings(&self,nodes:&[(&str,Kind)],include_beijing:bool) -> Result<Vec<Listing>,String> {
         let base = format!(
             "{}/quotes_service/api/json_v2.php/Market_Center",
             self.urls.list
         );
         let size = LIST_PAGE.to_string();
         let mut listings = Vec::new();
-        for (node, kind) in [("hs_a", Kind::Stock), ("etf_hq_fund", Kind::Etf)] {
+        for &(node,kind) in nodes {
             // Without the count a page that comes back empty would pass for
             // the end of the list.
             let count = self
@@ -176,7 +200,17 @@ impl Market {
                     .get_bytes(&format!("{base}.getHQNodeData"), &query)
                     .await?;
                 let rows = parse_list(&encoding_rs::GBK.decode(&bytes).0)?;
-                listings.extend(rows.iter().filter_map(|row| row.listing(kind)));
+                for row in rows {
+                    if include_beijing && row.symbol.starts_with("bj92") && row.symbol.len()==8
+                        && row.symbol[2..].bytes().all(|digit|digit.is_ascii_digit()) {
+                        listings.push(Listing{symbol:row.symbol,name:row.name,kind});
+                    } else if let Some(listing)=row.listing(kind) {
+                        listings.push(listing);
+                    }
+                }
+            }
+            if include_beijing && listings.len()!=count as usize {
+                return Err(format!("股票名单不完整，收到 {} / {count}",listings.len()));
             }
         }
         Ok(listings)
@@ -239,9 +273,11 @@ impl Market {
 
     /// In the order asked for, without the symbols nobody knows.
     pub async fn quotes(&self, symbols: &[String]) -> Result<Vec<Quote>, String> {
-        let url = format!("{}/q={}", self.urls.quotes, symbols.join(","));
-        let bytes = self.get_bytes(&url, &[]).await?;
-        parse_quotes(&encoding_rs::GBK.decode(&bytes).0)
+        self.shared_quotes(symbols, false).await
+    }
+
+    pub(crate) async fn scan_quotes(&self, symbols:&[String]) -> Result<Vec<Quote>,String> {
+        self.shared_quotes(symbols, true).await
     }
 
     pub(crate) async fn indications(&self, symbols:&[String],date:NaiveDate)->Result<Vec<(String,NaiveTime,f64)>,String>{
@@ -478,6 +514,9 @@ fn parse_quotes(text: &str) -> Result<Vec<Quote>, String> {
                 pe: ratio(39),
                 pb: ratio(46),
                 market_cap: ratio(45).map(|v| v * 1e8),
+                limit_up: number(47).filter(|price| *price > 0.0),
+                limit_down: number(48).filter(|price| *price > 0.0),
+                volume_ratio: number(49).filter(|ratio| *ratio > 0.0),
             })
         })();
         quotes.push(quote.ok_or("报价格式已变化")?);
@@ -613,6 +652,18 @@ mod tests {
         assert_eq!((quote.price, quote.change_pct), (73.35, -1.81));
         assert_eq!((quote.high, quote.low), (74.98, 73.11));
         assert_eq!((quote.pe, quote.pb), (Some(21.14), Some(2.69)));
+        assert_eq!(quote.limit_up, Some(82.17));
+        assert_eq!(quote.limit_down, Some(67.23));
+        use quant_core::scan::LimitState;
+        let mut at_limit = quote.clone();
+        at_limit.price = 82.17;
+        at_limit.high = 82.17;
+        at_limit.asks[0] = Some((82.17,240));
+        assert_eq!(at_limit.limit_state(), LimitState::Broken);
+        at_limit.asks = [None;5];
+        assert_eq!(at_limit.limit_state(), LimitState::Unknown);
+        at_limit.bids[0] = Some((82.17,100));
+        assert_eq!(at_limit.limit_state(), LimitState::Sealed);
         assert_eq!(quote.amount, 1_334_103_897.0);
         assert_eq!(quote.volume, 18_095_700);
         assert_eq!(quote.date, date("2026-12-28"));

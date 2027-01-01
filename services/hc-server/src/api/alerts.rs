@@ -374,6 +374,9 @@ mod tests {
             pe: None,
             pb: None,
             market_cap: None,
+            limit_up: None,
+            limit_down: None,
+            volume_ratio: None,
         };
         store.set_price_watch(1, 1, true, Some(4.0), since).unwrap();
         let watch = store.price_watches().unwrap().remove(0);

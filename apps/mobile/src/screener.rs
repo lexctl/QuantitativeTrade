@@ -7,9 +7,9 @@ mod sentiment;
 
 use std::time::Duration;
 
-use hc_ui::{
-    AMBER, BACKGROUND, INK, LINE, MINT, MINT_DIM, MUTED, ON_MINT, RAISED, card, field, heading,
-    icon, muted, paint, segmented, title, trend,
+use crate::theme::{
+    AMBER, BACKGROUND, INK, LINE, NAVY, SELECTED, MUTED, CARD, RAISED, card, field, heading,
+    self, icon, muted, paint, segmented, title, trend,
 };
 use nsh_base::{button, input};
 use nsh_core::prelude::*;
@@ -434,6 +434,7 @@ pub struct State {
     scroll: ElementRef,
     /// The screen the user built: conditions, kind and order.
     screen: Signal<Screen>,
+    result_sort: crate::sorting::Sort,
     ai: ai::Assistant,
     sentiment: Signal<Option<LimitUpIndex>>,
     editor: sentiment::Editor,
@@ -458,6 +459,7 @@ impl State {
             started: signal(false),
             scroll: element_ref(),
             screen: signal(Screen::default()),
+            result_sort: crate::sorting::Sort::new(),
             ai: ai::Assistant::new(),
             sentiment: signal(None),
             editor: sentiment::Editor::new(),
@@ -494,7 +496,6 @@ pub fn page(session: Session, market: market::State, state: State) -> impl IntoE
         .flex_1()
         .child(list_page(session, state, market))
         .child(sheet_page(session, state, market))
-        .child(market::detail(session, market))
 }
 
 /// Asks for the rows of the default screen the first time the tab shows.
@@ -519,8 +520,13 @@ fn run(session: Session, state: State) {
         let server = session.server.get();
         loop {
             let screen = state.screen.get_untracked();
-            let outcome = server.screen(&screen).await;
-            if state.screen.get_untracked() != screen {
+            let order = state.result_sort.0.get_untracked();
+            let query = order.map_or_else(String::new, |order| {
+                let column = ["name", "symbol", "price", "change"][order.column];
+                format!("?column={column}&descending={}", order.descending)
+            });
+            let outcome = server.screen(&screen, &query).await;
+            if state.screen.get_untracked() != screen || state.result_sort.0.get_untracked() != order {
                 continue;
             }
             state.answer.set(match outcome {
@@ -584,6 +590,7 @@ fn start_sync(session: Session, state: State) {
 /// Uses `screen` as the conditions and asks for its rows.
 fn apply(session: Session, state: State, screen: Screen) {
     state.sheet.set(Sheet::None);
+    state.result_sort.0.set(None);
     state.screen.set(screen);
     run(session, state);
 }
@@ -603,17 +610,19 @@ fn set_kind(session: Session, state: State, index: usize) {
 
 fn set_sort(session: Session, state: State, metric: Metric) {
     state.sheet.set(Sheet::None);
-    if state.screen.with_untracked(|screen| screen.sort) == metric {
+    if state.result_sort.0.get_untracked().is_none() && state.screen.with_untracked(|screen| screen.sort) == metric {
         return;
     }
+    state.result_sort.0.set(None);
     state.screen.update(|screen| screen.sort = metric);
     run(session, state);
 }
 
 fn set_ascending(session: Session, state: State, ascending: bool) {
-    if state.screen.with_untracked(|screen| screen.ascending) == ascending {
+    if state.result_sort.0.get_untracked().is_none() && state.screen.with_untracked(|screen| screen.ascending) == ascending {
         return;
     }
+    state.result_sort.0.set(None);
     state.screen.update(|screen| screen.ascending = ascending);
     run(session, state);
 }
@@ -628,50 +637,42 @@ fn remove_range(session: Session, state: State, metric: Metric) {
 // --- The page ---
 
 fn list_page(session: Session, state: State, market: market::State) -> impl IntoElement {
-    scroll().flex_1().element_ref(&state.scroll).child(
-        view()
-            .px_4()
-            .pt_4()
-            .pb_8()
-            .gap_4()
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(title("选股"))
-                    .child(hc_ui::secondary("竞价排名", state.idle, move || {
-                        state.sheet.set(Sheet::Auction)
-                    }))
-                    .child(when(
-                        move || !matches!(state.answer.get(), Answer::NoData),
-                        move || {
-                            hc_ui::secondary("AI 选股", state.idle, move || {
-                                ai::open(session, state)
-                            })
-                        },
-                    )),
-            )
-            .child(
-                when(
-                    move || matches!(state.answer.get(), Answer::NoData),
-                    move || sync_card(session, state),
-                )
-                .otherwise(move || {
-                    view()
-                        .gap_4()
-                        .child(hc_ui::secondary("次日弱转强", state.idle, move || {
-                            state.candidates.set(Vec::new());
-                            state.sheet.set(Sheet::Reversal);
-                        }))
-                        .child(sentiment_card(state))
-                        .child(sentiment::funds(state))
-                        .child(presets_card(session, state))
-                        .child(conditions_card(session, state))
-                        .child(results_card(session, state, market))
-                }),
-            ),
+    let actions = view()
+        .flex_row()
+        .gap_2()
+        .child(theme::header_button("竞价排名", state.idle, move || {
+            state.sheet.set(Sheet::Auction)
+        }))
+        .child(when(
+            move || !matches!(state.answer.get(), Answer::NoData),
+            move || theme::header_primary("AI 选股", state.idle, move || ai::open(session, state)),
+        ));
+    let content = when(
+        move || matches!(state.answer.get(), Answer::NoData),
+        move || sync_card(session, state),
     )
+    .otherwise(move || {
+        crate::home::columns(
+            session.wide,
+            view()
+                .gap_3()
+                .child(theme::secondary("次日弱转强", state.idle, move || {
+                    state.candidates.set(Vec::new());
+                    state.sheet.set(Sheet::Reversal);
+                }))
+                .child(sentiment_card(state))
+                .child(sentiment::funds(state))
+                .child(presets_card(session, state))
+                .child(conditions_card(session, state)),
+            results_card(session, state, market),
+        )
+    });
+    view()
+        .flex_1()
+        .child(theme::header("选股", actions))
+        .child(scroll().flex_1().element_ref(&state.scroll).child(
+            view().px_4().pt_3().pb_8().child(content),
+        ))
 }
 
 // --- Ready-made screens ---
@@ -836,7 +837,7 @@ fn add_button(state: State) -> impl IntoElement {
             text("添加条件")
                 .text_size(px(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(MINT),
+                .text_color(NAVY),
         )
 }
 
@@ -892,7 +893,11 @@ fn sort_button(state: State) -> impl IntoElement {
         .on_press(move || state.sheet.set(Sheet::Sort))
         .child(
             text(move || {
-                let screen = state.screen.get();
+                    if let Some(order) = state.result_sort.0.get() {
+                        let label = ["名称", "代码", "现价", "涨跌幅"][order.column];
+                        return format!("{label} · {}", direction(!order.descending));
+                    }
+                    let screen = state.screen.get();
                 format!(
                     "{} · {}",
                     info(screen.sort).name,
@@ -950,6 +955,24 @@ fn results_card(session: Session, state: State, market: market::State) -> impl I
     })
 }
 
+fn result_headings(session: Session, state: State) -> impl IntoElement {
+    let mut header = view().flex_row().items_center().gap_3().min_w(relative(1.0)).justify_between();
+    for (index, name) in ["名称", "代码", "现价", "涨跌幅"].into_iter().enumerate() {
+        header = header.child(state.result_sort.heading_with(index, name, index >= 2, move || run(session, state)));
+    }
+    let metric = state.screen.get_untracked().sort;
+    if metric != Metric::Change {
+        header = header.child(button().h(px(32.0)).justify_center()
+            .on_press(move || set_ascending(session, state, !state.screen.get_untracked().ascending))
+            .child(text(move || {
+                let arrow = if state.result_sort.0.get().is_some() { "↕" }
+                    else if state.screen.get().ascending { "▲" } else { "▼" };
+                format!("{} {arrow}", info(metric).name)
+            }).text_size(px(12.0)).text_color(MUTED)));
+    }
+    scroll().horizontal().h(px(32.0)).child(header)
+}
+
 fn rows_card(session: Session, state: State, market: market::State) -> impl IntoElement {
     let total = move || {
         state.answer.with(|answer| match answer {
@@ -1004,6 +1027,7 @@ fn rows_card(session: Session, state: State, market: market::State) -> impl Into
             }))
             .child(divider())
             .child(when(move || total() == 0, empty_hint))
+            .child(when(move || shown() > 0, move || result_headings(session, state)))
             .child(each(
                 move || {
                     state.answer.with(|answer| match answer {
@@ -1134,7 +1158,7 @@ fn sync_strip(state: State) -> impl IntoElement {
                             text("正在同步更新")
                                 .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(MINT),
+                                .text_color(NAVY),
                         )
                         .child(view().flex_1())
                         .child(
@@ -1195,7 +1219,7 @@ fn phase_text(state: State) -> &'static str {
 
 fn progress_bar(state: State) -> impl IntoElement {
     view().h(px(8.0)).w_full().rounded(px(4.0)).bg(LINE).child(
-        view().h(px(8.0)).rounded(px(4.0)).bg(MINT).w(move || {
+        view().h(px(8.0)).rounded(px(4.0)).bg(NAVY).w(move || {
             let fraction = state.sync.with(|sync| match sync {
                 Sync::Known(status) if status.total > 0 => {
                     (status.done as f32 / status.total as f32).clamp(0.0, 1.0)
@@ -1252,7 +1276,7 @@ fn syncing_view(state: State) -> impl IntoElement {
             },
         ))
         .child(muted(
-            "在电脑上进行，手机可以先收起来，完成后这里会自动更新。",
+            "服务端正在后台同步，完成后这里会自动更新。",
         ))
 }
 
@@ -1282,7 +1306,7 @@ fn start_sync_view(session: Session, state: State) -> impl IntoElement {
         .gap(px(12.0))
         .child(heading("还没有全市场数据"))
         .child(
-            text("选股要先在电脑上把整个市场抓一遍，第一次需要 1 到 2 小时，之后每个交易日收盘后自动更新。同步在电脑上进行，手机可以先收起来，过一会儿回来看。")
+            text("选股需要先同步全市场数据，首次同步约需 1 到 2 小时，之后每个交易日收盘后自动更新。同步期间可以离开此页面。")
                 .text_size(px(14.0))
                 .line_height(px(22.0))
                 .text_color(INK),
@@ -1370,12 +1394,12 @@ fn back_button(state: State) -> impl IntoElement {
         .rounded(px(8.0))
         .active(|style| style.opacity(0.7))
         .on_press(move || state.sheet.set(Sheet::None))
-        .child(icon::icon(icon::BACK, 20.0, paint(MINT)))
+        .child(icon::icon(icon::BACK, 20.0, paint(NAVY)))
         .child(
             text("返回")
                 .text_size(px(15.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(MINT),
+                .text_color(NAVY),
         )
 }
 
@@ -1451,13 +1475,13 @@ fn metric_grid(state: State) -> impl IntoElement {
                 .items_center()
                 .justify_center()
                 .rounded(px(10.0))
-                .bg(move || paint(if selected() { MINT_DIM } else { RAISED }))
+                .bg(move || paint(if selected() { SELECTED } else { RAISED }))
                 .active(|style| style.opacity(0.8))
                 .on_press(move || pick_metric(state, metric))
                 .child(
                     text(info.name)
                         .text_size(px(14.0))
-                        .text_color(move || paint(if selected() { MINT } else { INK })),
+                        .text_color(move || paint(if selected() { NAVY } else { INK })),
                 ),
         );
     }
@@ -1576,12 +1600,12 @@ fn sort_sheet(session: Session, state: State) -> impl IntoElement {
                 .child(
                     text(name)
                         .text_size(px(15.0))
-                        .text_color(move || paint(if selected() { MINT } else { INK })),
+                        .text_color(move || paint(if selected() { NAVY } else { INK })),
                 )
                 .child(view().flex_1())
                 .child(when(
                     move || selected(),
-                    || view().size(px(6.0)).rounded(px(3.0)).bg(MINT),
+                    || view().size(px(6.0)).rounded(px(3.0)).bg(NAVY),
                 )),
         );
     }
@@ -1618,7 +1642,7 @@ fn main_button(
         .items_center()
         .justify_center()
         .rounded(px(10.0))
-        .bg(MINT)
+        .bg(NAVY)
         .opacity(move || if busy.get() { 0.5_f32 } else { 1.0_f32 })
         .active(|style| style.opacity(0.8))
         .on_press(move || {
@@ -1630,7 +1654,7 @@ fn main_button(
             text(label)
                 .text_size(px(15.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ON_MINT),
+                .text_color(CARD),
         )
 }
 

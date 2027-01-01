@@ -2,22 +2,26 @@
 //! detail with its price chart.
 
 mod chart;
+mod analysis;
 mod intraday;
+mod ths;
 pub(crate) mod pulse;
 pub(crate) mod groups;
 mod replay;
+mod radar;
+mod popularity;
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
-use hc_ui::{
-    AMBER, BACKGROUND, INK, LINE, MINT, MINT_DIM, MUTED, RAISED, card, field, heading, icon, muted,
-    paint, primary, secondary, title, trend,
+use crate::theme::{
+    self, AMBER, BACKGROUND, INK, LINE, NAVY, SELECTED, MUTED, RAISED, card, field, heading, icon, muted,
+    paint, primary, secondary, trend,
 };
 use nsh_base::{button, input};
 use nsh_core::prelude::*;
 use std::time::{Duration, SystemTime};
 
 use crate::{
-    home::Session,
+    home::{Session, Tab},
     server::{Chart, Instrument, Quote},
 };
 
@@ -68,9 +72,11 @@ impl Task {
 /// Kept while other tabs are open: everything async work writes lives here.
 #[derive(Clone, Copy)]
 pub struct State {
+    analysis: analysis::Assistant,
     groups: groups::Groups,
     started: Signal<bool>,
     indices: Signal<Part<Vec<Quote>>>,
+    pulse: Signal<Option<quant_core::watch::Pulse>>,
     index_task: Task,
     watch_symbols: Signal<Vec<String>>,
     /// Whether `watch_symbols` mirrors the server's list.
@@ -95,6 +101,10 @@ pub struct State {
 }
 
 impl State {
+    pub(crate) fn close_detail(self) {
+        self.detail.set(None);
+    }
+
     pub(crate) fn watched(self, symbol: &str) -> bool {
         self.watch_symbols.with(|symbols| symbols.iter().any(|item| item == symbol))
     }
@@ -105,9 +115,11 @@ impl State {
 
     pub fn new() -> Self {
         Self {
+            analysis: analysis::Assistant::new(),
             groups: groups::Groups::new(),
             started: signal(false),
             indices: signal(Part::Loading),
+            pulse: signal(None),
             index_task: Task::new(),
             watch_symbols: signal(Vec::new()),
             watch_known: signal(false),
@@ -133,20 +145,39 @@ impl State {
 
 pub fn page(session: Session, state: State) -> impl IntoElement {
     ensure_loaded(session, state);
-    // The detail lies over the list, which keeps its scroll position under it.
     view()
         .flex_1()
-        .child(list_page(session, state))
-        .child(detail(session, state))
+        .child(when(move || session.tab.get() == Tab::Monitor, move || radar::page(session, state))
+            .otherwise(move || when(move || session.tab.get() == Tab::Popularity, move || popularity::page(session, state))
+                .otherwise(move || list_page(session, state))))
 }
 
-/// The open detail, over whichever page showed it (the list, or another
-/// page's results); nothing while none is.
-pub fn detail(session: Session, state: State) -> impl IntoElement {
-    when(
-        move || state.detail.with(|detail| detail.is_some()),
-        move || detail_page(session, state),
-    )
+pub fn with_detail(session: Session, content: impl IntoElement) -> impl IntoElement {
+    let state = session.market;
+    let showing = move || state.detail.with(Option::is_some);
+    view()
+        .flex_1()
+        .child(
+            view()
+                .flex_1()
+                .style_with(move |style| if showing() { style.invisible() } else { style })
+                .child(content),
+        )
+        .child(when(showing, move || detail_page(session, state)))
+}
+
+pub fn stock_press(
+    session: Session,
+    instrument: impl Fn() -> Instrument,
+) -> impl Fn(&PressEvent) {
+    move |event| {
+        if event.clicks == 2 {
+            let stock = instrument();
+            if !stock.symbol.is_empty() {
+                open(session, session.market, stock);
+            }
+        }
+    }
 }
 
 /// Loads the index strip and the watchlist the first time the tab shows.
@@ -210,6 +241,10 @@ fn load_watch(session: Session, state: State) {
 
 /// Adds or removes a security; keeps going until the server has the new list.
 fn change_watch(session: Session, state: State, instrument: Instrument, add: bool) {
+    if state.groups.available.get_untracked() {
+        groups::change(session, state, instrument.symbol, add);
+        return;
+    }
     let task = state.watch_task;
     let doing = if add {
         "加入自选…"
@@ -387,7 +422,7 @@ fn search(session: Session, state: State) {
             if query.is_empty() || !matches!(state.search.get_untracked(), Search::Searching) {
                 return Ok(String::new());
             }
-            let result = server.search(&query).await;
+            let result = ths::search(&server, &query).await;
             if !matches!(state.search.get_untracked(), Search::Searching) {
                 return Ok(String::new());
             }
@@ -439,33 +474,43 @@ pub fn open(session: Session, state: State, instrument: Instrument) {
 
 fn list_page(session: Session, state: State) -> impl IntoElement {
     let query_ref = element_ref();
-    scroll()
+    let shortcuts = when(move || !session.wide.get(), move || {
+        view()
+            .flex_row()
+            .gap_2()
+            .child(theme::header_button("人气雷达", state.idle, move || {
+                session.tab.set(Tab::Popularity)
+            }))
+            .child(theme::header_button("封板雷达", state.idle, move || {
+                session.tab.set(Tab::Monitor)
+            }))
+    });
+    view()
         .flex_1()
-        .style_with(move |style| {
-            if state.detail.with(|detail| detail.is_some()) {
-                style.invisible()
-            } else {
-                style
-            }
-        })
-        .child(
+        .child(theme::header("市场", shortcuts))
+        .child(scroll().flex_1().child(
             view()
                 .px_4()
-                .pt_4()
+                .pt_3()
                 .pb_8()
-                .gap_4()
-                .child(title("市场"))
-                .child(indices_strip(session, state))
-                .child(pulse::panel(session, Some(state), None))
-                .child(search_row(session, state, query_ref))
-                .child(
-                    when(
-                        move || !matches!(state.search.get(), Search::Off),
-                        move || search_panel(session, state, query_ref),
-                    )
-                    .otherwise(move || watch_panel(session, state, query_ref)),
-                ),
-        )
+                .child(crate::home::columns(
+                    session.wide,
+                    view()
+                        .gap_3()
+                        .child(indices_strip(session, state))
+                        .child(pulse::panel(session, Some(state), None)),
+                    view()
+                        .gap_3()
+                        .child(search_row(session, state, query_ref))
+                        .child(
+                            when(
+                                move || !matches!(state.search.get(), Search::Off),
+                                move || search_panel(session, state, query_ref),
+                            )
+                            .otherwise(move || watch_panel(session, state, query_ref)),
+                        ),
+                )),
+        ))
 }
 
 fn indices_strip(session: Session, state: State) -> impl IntoElement {
@@ -566,6 +611,33 @@ fn search_row(session: Session, state: State, query_ref: ElementRef) -> impl Int
 }
 
 fn watch_panel(session: Session, state: State, query_ref: ElementRef) -> impl IntoElement {
+    spawn(async move {
+        loop {
+            timer(quote_interval()).await;
+            if state.watch_task.busy.get_untracked() || state.detail.get_untracked().is_some() {
+                continue;
+            }
+            let symbols = state.watch_symbols.get_untracked();
+            if symbols.is_empty() { continue; }
+            if let Ok(updates) = session.server.get().quotes(&symbols).await
+                && state.watch_symbols.get_untracked() == symbols
+            {
+                state.watch.update(|part| {
+                    if let Part::Ready(rows) = part {
+                        for quote in updates {
+                            if let Some(row) = rows.iter_mut().find(|row| row.symbol == quote.symbol) {
+                                if (quote.date, quote.time) >= (row.date, row.time) {
+                                    *row = quote;
+                                }
+                            } else {
+                                rows.push(quote);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    });
     view()
         .gap(px(8.0))
         .child(
@@ -581,14 +653,18 @@ fn watch_panel(session: Session, state: State, query_ref: ElementRef) -> impl In
                         .tabular_nums(),
                 )
                 .child(view().flex_1())
+                .child(link_button("AI 分析", NAVY, "watch-ai", state.idle, move || {
+                    state.analysis.open.update(|open| *open = !*open);
+                }))
                 .child(link_button(
                     "刷新",
-                    MINT,
+                    NAVY,
                     "refresh",
                     state.watch_task.busy,
                     move || load_watch(session, state),
                 )),
         )
+        .child(when(move || state.analysis.open.get(), move || analysis::panel(session, state)))
         .child(groups::panel(session, state))
         .child(notice(state.watch_task))
         .child(
@@ -612,13 +688,14 @@ fn watch_panel(session: Session, state: State, query_ref: ElementRef) -> impl In
                 .otherwise(move || {
                     when(
                         move || {
-                            state
-                                .watch
-                                .with(|part| matches!(part, Part::Ready(list) if list.is_empty()))
+                            state.watch_symbols.with(Vec::is_empty)
                         },
                         move || empty_watch(state, query_ref),
                     )
-                    .otherwise(move || groups::list(session, state))
+                    .otherwise(move || when(
+                        move || state.watch.with(|part| matches!(part, Part::Ready(list) if list.is_empty())),
+                        || hint_card("暂无行情，可在自选管理中查看代码"),
+                    ).otherwise(move || groups::list(session, state)))
                 })
             }),
         )
@@ -683,6 +760,11 @@ fn watch_row(session: Session, state: State, quote: ReadSignal<Quote>) -> impl I
                 symbol: quote.symbol.clone(),
                 name: quote.name.clone(),
             });
+            if ths::is_code(&instrument.symbol) {
+                state.query.set(instrument.symbol.clone());
+                state.search.set(Search::Ready(vec![instrument]));
+                return;
+            }
             open(session, state, instrument);
         })
         .child(
@@ -789,30 +871,47 @@ fn back_to_watch(state: State) -> impl IntoElement {
             state.search.set(Search::Off);
             state.query.set(String::new());
         })
-        .child(icon::icon(icon::BACK, 16.0, MINT))
+        .child(icon::icon(icon::BACK, 16.0, NAVY))
         .child(
             text("返回自选")
                 .text_size(px(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(MINT),
+                .text_color(NAVY),
         )
 }
 
 fn search_results(session: Session, state: State, query_ref: ElementRef) -> impl IntoElement {
-    card(each(
-        move || {
-            state.search.with(|found| match found {
-                Search::Ready(list) => list.clone(),
-                _ => Vec::new(),
-            })
-        },
+    let sort = crate::sorting::Sort::new();
+    let rows = move || {
+        let found = state.search.with(|found| match found {
+            Search::Ready(list) => list.clone(),
+            _ => Vec::new(),
+        });
+        sort.apply(found, |order, left, right| match order.column {
+            0 => order.cmp(&left.name, &right.name),
+            _ => order.cmp(&left.symbol, &right.symbol),
+        })
+    };
+    card(view().child(sort.headings(&[("名称", false), ("代码", false)])).child(each(
+        rows,
         |item: &Instrument| item.symbol.clone(),
         move |item, index| {
-            view()
-                .child(when(move || index.get() > 0, divider))
-                .child(result_row(session, state, item, query_ref))
+            let row = view().child(when(move || index.get() > 0, divider));
+            let symbol = item.with_untracked(|item| item.symbol.clone());
+            if !ths::is_code(&symbol) {
+                return row.child(result_row(session, state, item, query_ref));
+            }
+            let content = view().flex_1();
+            let content = if symbol == "883900" {
+                content.child(pulse::index_result(state.pulse))
+            } else {
+                content.child(ths::result(item, query_ref))
+            };
+            row.flex_row().items_center().gap_2().child(content).child(star_button(
+                session, state, item.get_untracked(), &format!("add-{symbol}"),
+            ))
         },
-    ))
+    )))
 }
 
 fn result_row(
@@ -885,7 +984,7 @@ fn add_button(
         .items_center()
         .justify_center()
         .rounded(px(10.0))
-        .bg(MINT_DIM)
+        .bg(SELECTED)
         .opacity(move || {
             if state.watch_task.busy.get() {
                 0.5_f32
@@ -908,20 +1007,24 @@ fn add_button(
             text("加自选")
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(MINT),
+                .text_color(NAVY),
         )
 }
 
 // The detail: quote, chart and the way to the strategy page.
 
+fn quote_interval() -> Duration {
+    let now = DateTime::<Utc>::from(SystemTime::now()) + chrono::Duration::hours(8);
+    let trading = now.weekday().number_from_monday() <= 5
+        && matches!(now.hour()*60 + now.minute(), 555..=691 | 780..=901);
+    Duration::from_secs(if trading { 3 } else { 60 })
+}
+
 fn detail_page(session: Session, state: State) -> impl IntoElement {
     spawn(async move {
         let mut last_minute = None;
         loop {
-            let now = DateTime::<Utc>::from(SystemTime::now()) + chrono::Duration::hours(8);
-            let trading = now.weekday().number_from_monday() <= 5
-                && matches!(now.hour()*60 + now.minute(), 555..=691 | 780..=901);
-            timer(Duration::from_secs(if trading { 3 } else { 60 })).await;
+            timer(quote_interval()).await;
             let Some(item) = state.detail.get_untracked() else {
                 break;
             };
@@ -937,6 +1040,7 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
         name: String::new(),
     });
     let strategy_instrument = instrument.clone();
+    let beijing = instrument.symbol.starts_with("bj");
     let replay = replay::Replay::new();
     view()
         .absolute()
@@ -949,20 +1053,23 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
                     .pb_2()
                     .gap(px(10.0))
                     .child(view().flex_row().items_center().child(back_button(state)))
-                    .child(quote_card(session, state, &instrument))
-                    .child(chart_card(session, state, replay))
+                    .child(crate::home::columns(
+                        session.wide,
+                        quote_card(session, state, &instrument),
+                        chart_card(session, state, replay),
+                    ))
                     .child(when(
                         move || state.period.get() != chart::INTRADAY,
                         move || order_book(state),
                     ))
                     .child(when(
-                        move || session.health.with(|health| health.ticks.is_some()),
+                        move || !beijing && session.health.with(|health| health.ticks.is_some()),
                         move || replay::panel(session, state, replay),
                     )),
             ),
         )
         // Stays in view while the quote and chart scroll.
-        .child(
+        .when(!beijing && session.tab.get_untracked() != Tab::Strategy, |page| page.child(
             view()
                 .px_4()
                 .pt_2()
@@ -972,7 +1079,7 @@ fn detail_page(session: Session, state: State) -> impl IntoElement {
                 .child(primary("用它写策略", state.idle, move || {
                     session.write_strategy(strategy_instrument.clone())
                 })),
-        )
+        ))
 }
 
 fn back_button(state: State) -> impl IntoElement {
@@ -985,13 +1092,13 @@ fn back_button(state: State) -> impl IntoElement {
         .pr(px(8.0))
         .rounded(px(8.0))
         .active(|style| style.opacity(0.7))
-        .on_press(move || state.detail.set(None))
-        .child(icon::icon(icon::BACK, 20.0, MINT))
+        .on_press(move || state.close_detail())
+        .child(icon::icon(icon::BACK, 20.0, NAVY))
         .child(
             text("返回")
                 .text_size(px(15.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(MINT),
+                .text_color(NAVY),
         )
 }
 
@@ -1126,10 +1233,18 @@ fn quote_card(session: Session, state: State, instrument: &Instrument) -> impl I
                                     .tabular_nums(),
                             ),
                     )
-                    .child(star_button(session, state, starred)),
+                    .when(!starred.symbol.starts_with("bj"), |row| {
+                        row.child(star_button(session, state, starred, "star"))
+                    }),
             )
             .child(notice(state.watch_task))
             .child(quote_price(session, state, &code))
+            .child(when(move || state.quote.with(|part|matches!(part, Part::Ready(quote) if quote.limit_state.label().is_some())), move || {
+                muted(move || state.quote.with(|part|match part {
+                    Part::Ready(quote) => quote.limit_state.label().unwrap_or_default(),
+                    _ => "",
+                }))
+            }))
             .child(when(
                 move || state.quote_stale.get(),
                 || muted("报价更新失败，显示上次行情"),
@@ -1323,7 +1438,7 @@ fn quote_stats(state: State) -> impl IntoElement {
     ))
 }
 
-fn star_button(session: Session, state: State, instrument: Instrument) -> impl IntoElement {
+fn star_button(session: Session, state: State, instrument: Instrument, id: &str) -> impl IntoElement {
     let symbol: SharedString = instrument.symbol.clone().into();
     let in_watch = move || {
         state
@@ -1335,14 +1450,14 @@ fn star_button(session: Session, state: State, instrument: Instrument) -> impl I
     let label = in_watch.clone();
     let label_color = in_watch;
     button()
-        .test_id("star")
+        .test_id(id)
         .h(px(44.0))
         .px(px(12.0))
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .rounded(px(10.0))
-        .bg(move || paint(if fill() { MINT_DIM } else { RAISED }))
+        .bg(move || paint(if fill() { SELECTED } else { RAISED }))
         .opacity(move || {
             if state.watch_task.busy.get() {
                 0.5_f32
@@ -1495,7 +1610,7 @@ fn error_card(
 
 /// Prices of ETFs have three decimals, those of shares and indices two.
 fn symbol_decimals(symbol: &str) -> usize {
-    if symbol.starts_with("sh5") || symbol.starts_with("sz15") {
+    if symbol.starts_with("sh5") || symbol.starts_with("sz15") || ths::is_code(symbol) {
         3
     } else {
         2

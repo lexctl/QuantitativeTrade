@@ -1,10 +1,15 @@
 mod alerts;
 mod pulse;
+mod turnover;
+mod popularity;
+mod radar;
+mod scan;
 mod reversal;
 mod briefing;
 mod screen_drafts;
 mod sentiment;
 mod ticks;
+mod watch_analysis;
 
 use std::{
     sync::Arc,
@@ -49,9 +54,11 @@ pub struct Services {
     pub model: Option<Model>,
     pub sync: Syncer,
     /// One model request at a time: a home GPU cannot serve more.
-    ai_turn: Semaphore,
+    ai_turn: Arc<Semaphore>,
+    watch_analyses: watch_analysis::Runs,
     changes: tokio::sync::watch::Sender<()>,
     ticks: Option<Arc<ticks::Recorder>>,
+    scan: scan::Cache,
 }
 
 impl Services {
@@ -76,9 +83,11 @@ impl Services {
             market,
             model,
             sync,
-            ai_turn: Semaphore::new(1),
+            ai_turn: Arc::new(Semaphore::new(1)),
+            watch_analyses: watch_analysis::Runs::default(),
             changes: tokio::sync::watch::channel(()).0,
             ticks: None,
+            scan: scan::Cache::default(),
         }
     }
 
@@ -193,6 +202,10 @@ impl From<rusqlite::Error> for ApiError {
 pub fn routes(services: Arc<Services>) -> Router {
     if let Some(recorder) = &services.ticks {
         briefing::start(services.store.clone());
+        radar::start(Arc::downgrade(&services));
+        scan::start(Arc::downgrade(&services));
+        popularity::start(Arc::downgrade(&services));
+        turnover::start(Arc::downgrade(&services));
         ticks::start_archive(Arc::downgrade(recorder));
     }
     alerts::start(Arc::downgrade(&services));
@@ -205,6 +218,9 @@ pub fn routes(services: Arc<Services>) -> Router {
         .route("/api/v1/alerts", get(alerts::list).post(alerts::configure))
         .route("/api/v1/alerts/ws", get(alerts::subscribe))
         .route("/api/v1/market/pulse", get(pulse::report))
+        .route("/api/v1/market/radar", get(radar::report))
+        .route("/api/v1/market/scan", get(scan::report))
+        .route("/api/v1/market/popularity", get(popularity::report).post(popularity::refresh))
         .route("/api/v1/market/events/{id}/ack", post(alerts::read_event))
         .route("/api/v1/alerts/price", post(alerts::price))
         .route("/api/v1/alerts/{id}/ack", post(alerts::ack))
@@ -219,6 +235,8 @@ pub fn routes(services: Arc<Services>) -> Router {
         .route("/api/v1/charts/{symbol}", get(chart))
         .route("/api/v1/watchlist", get(watchlist).put(set_watchlist))
         .route("/api/v1/watchlist/groups", get(groups).post(edit_groups))
+        .route("/api/v1/watchlist/analysis", post(watch_analysis::start))
+        .route("/api/v1/watchlist/analysis/{id}", get(watch_analysis::get))
         .route("/api/v1/templates", get(templates))
         .route("/api/v1/strategies", get(strategies).post(save_strategy))
         .route("/api/v1/strategies/{id}", delete(delete_strategy))
@@ -296,14 +314,28 @@ struct Symbols {
     symbols: String,
 }
 
-async fn quotes(State(services): Shared, Query(query): Query<Symbols>) -> Reply<Vec<Quote>> {
+#[derive(Serialize)]
+struct LiveQuote {
+    #[serde(flatten)]
+    quote: Quote,
+    limit_state: quant_core::scan::LimitState,
+}
+
+async fn quotes(State(services): Shared, Query(query): Query<Symbols>) -> Reply<Vec<LiveQuote>> {
     let symbols: Vec<String> = query.symbols.split(',').map(str::to_owned).collect();
-    check_symbols(&symbols)?;
+    check_symbols(&symbols, |symbol| {
+        if quant_core::watch::is_ths_index(symbol) {
+            return Ok(());
+        }
+        check_market_symbol(symbol)
+    })?;
     services
         .market
         .quotes(&symbols)
         .await
-        .map(Json)
+        .map(|quotes| Json(quotes.into_iter().map(|quote| LiveQuote {
+            limit_state: quote.limit_state(), quote,
+        }).collect()))
         .map_err(|error| ApiError(StatusCode::BAD_GATEWAY, error))
 }
 
@@ -323,7 +355,7 @@ async fn set_watchlist(
     State(services): Shared,
     Json(symbols): Json<Vec<String>>,
 ) -> Reply<Vec<String>> {
-    check_symbols(&symbols)?;
+    check_symbols(&symbols, check_watch_symbol)?;
     services.store.set_watchlist(&symbols)?;
     Ok(Json(services.store.watchlist()?))
 }
@@ -355,7 +387,7 @@ async fn chart(
     Path(symbol): Path<String>,
     Query(query): Query<ChartQuery>,
 ) -> Reply<Chart> {
-    check_symbol(&symbol)?;
+    check_market_symbol(&symbol)?;
     let (bars, times, factors, stale) = if let Some(minutes) = query.minutes {
         check_minutes(minutes)?;
         let (rows, mut stale) = services.minutes(&symbol, minutes, unix_now()).await?;
@@ -553,8 +585,16 @@ async fn sentiment(State(services): Shared) -> Reply<quant_core::screener::Limit
     })
 }
 
+#[derive(Deserialize, Default)]
+struct ScreenOrder {
+    column: Option<String>,
+    #[serde(default)]
+    descending: bool,
+}
+
 async fn screen_query(
     State(services): Shared,
+    Query(order): Query<ScreenOrder>,
     request: Result<Json<Screen>, JsonRejection>,
 ) -> Reply<ScreenReply> {
     let Json(screen) = request
@@ -571,7 +611,18 @@ async fn screen_query(
         if uses(Metric::Reclaim) || include_reversals {
             store.add_reclaims(date, &mut rows, include_reversals)?;
         }
-        let (total, top) = screen.run(&rows);
+        let (total, top) = match order.column.as_deref() {
+            Some(column) => screen.run_by(&rows, |left, right| {
+                let comparison = match column {
+                    "name" => left.name.cmp(&right.name),
+                    "symbol" => left.symbol.cmp(&right.symbol),
+                    "price" => left.price.total_cmp(&right.price),
+                    _ => left.change.total_cmp(&right.change),
+                };
+                if order.descending { comparison.reverse() } else { comparison }
+            }),
+            None => screen.run(&rows),
+        };
         Ok(Some(ScreenReply {
             fund_effect:store.fund_effect(date,&rows)?,
             as_of: date,
@@ -747,11 +798,29 @@ fn check_symbol(symbol: &str) -> Result<(), ApiError> {
         .ok_or_else(|| ApiError::bad("代码应为 sh 或 sz 加 6 位数字"))
 }
 
-fn check_symbols(symbols: &[String]) -> Result<(), ApiError> {
+fn check_watch_symbol(symbol: &str) -> Result<(), ApiError> {
+    quant_core::watch::is_watch_symbol(symbol)
+        .then_some(())
+        .ok_or_else(|| ApiError::bad("请输入有效的股票、ETF 或同花顺指数代码"))
+}
+
+fn check_market_symbol(symbol: &str) -> Result<(), ApiError> {
+    if symbol.strip_prefix("bj92").is_some_and(|suffix| {
+        suffix.len() == 4 && suffix.bytes().all(|digit| digit.is_ascii_digit())
+    }) {
+        return Ok(());
+    }
+    check_symbol(symbol)
+}
+
+fn check_symbols(
+    symbols: &[String],
+    validate: fn(&str) -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
     if symbols.len() > MAX_SYMBOLS {
         return Err(ApiError::bad(format!("最多 {MAX_SYMBOLS} 个代码")));
     }
-    symbols.iter().try_for_each(|symbol| check_symbol(symbol))
+    symbols.iter().try_for_each(|symbol| validate(symbol))
 }
 
 fn check_spec(spec: &StrategySpec) -> Result<(), ApiError> {

@@ -415,16 +415,22 @@ impl Screen {
     /// How many match, and the first of them. Rows without the value sorted
     /// by come last either way; equal ones are in the order of their symbols.
     pub fn run<'a>(&self, rows: &'a [ScreenRow]) -> (usize, Vec<&'a ScreenRow>) {
-        let mut found: Vec<&ScreenRow> = rows.iter().filter(|row| self.matches(row)).collect();
         let key = |row: &ScreenRow| match (row.value(self.sort), self.ascending) {
             (Some(value), true) => value,
             (Some(value), false) => -value,
             (None, _) => f64::INFINITY,
         };
-        found.sort_by(|a, b| {
-            key(a)
-                .total_cmp(&key(b))
-                .then_with(|| a.symbol.cmp(&b.symbol))
+        self.run_by(rows, |left, right| key(left).total_cmp(&key(right)))
+    }
+
+    pub fn run_by<'a>(
+        &self,
+        rows: &'a [ScreenRow],
+        compare: impl Fn(&ScreenRow, &ScreenRow) -> std::cmp::Ordering,
+    ) -> (usize, Vec<&'a ScreenRow>) {
+        let mut found: Vec<_> = rows.iter().filter(|row| self.matches(row)).collect();
+        found.sort_by(|left, right| {
+            compare(left, right).then_with(|| left.symbol.cmp(&right.symbol))
         });
         let total = found.len();
         found.truncate(self.limit);

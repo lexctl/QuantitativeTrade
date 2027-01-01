@@ -2,8 +2,8 @@
 //! candles drawn on a canvas.
 
 use chrono::{Months, NaiveDate};
-use hc_ui::{
-    AMBER, BLUE, FALL, INK, LINE, MINT, MUTED, RISE, card, muted, paint, segmented, trend,
+use crate::theme::{
+    AMBER, BLUE, FALL, INK, LINE, NAVY, MUTED, RISE, card, muted, paint, segmented, trend,
 };
 use nsh_core::{
     TouchEvent, TouchPhase,
@@ -32,7 +32,7 @@ pub(super) const MINUTES: [Option<u8>; 7] = [
 static MINUTE_RANGES: [&str; 4] = ["60根", "120根", "240根", "全部"];
 static ADJUSTED: [&str; 2] = ["前复权", "不复权"];
 const MA_PERIODS: [usize; 3] = [5, 10, 20];
-const MA_COLORS: [Rgba; 3] = [AMBER, BLUE, MINT];
+const MA_COLORS: [Rgba; 3] = [AMBER, BLUE, NAVY];
 /// Height of the whole canvas, in points.
 const HEIGHT: f32 = 204.0;
 const DATE_BAND: f32 = 16.0;

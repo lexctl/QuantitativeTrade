@@ -131,6 +131,9 @@ mod tests {
                 pe: None,
                 pb: None,
                 market_cap: None,
+                limit_up: None,
+                limit_down: None,
+                volume_ratio: None,
                 turnover: None,
             })
             .collect::<Vec<_>>();

@@ -74,6 +74,7 @@ impl Store {
             .execute("UPDATE dispatches SET unread=0 WHERE id=?", [id])?;
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn dispatches(
         &self,
         kind: &str,
@@ -81,6 +82,24 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<Item>> {
+        self.ordered_dispatches(kind, term, offset, limit, None, true)
+    }
+
+    pub(crate) fn ordered_dispatches(
+        &self,
+        kind: &str,
+        term: &str,
+        offset: usize,
+        limit: usize,
+        column: Option<&str>,
+        descending: bool,
+    ) -> Result<Vec<Item>> {
+        let field = match column {
+            Some("symbol") => "symbol",
+            Some("title") => "title",
+            _ => "published",
+        };
+        let direction = if column.is_none() || descending { "DESC" } else { "ASC" };
         let db = self.lock();
         let filter = match kind {
             "alerts" => "unread=1",
@@ -90,7 +109,7 @@ impl Store {
             _ => "kind='daily'",
         };
         let sql=format!("SELECT id,symbol,published,title,body,url,important,unread FROM dispatches WHERE {filter}
-        AND (?1='' OR instr(title,?1)>0 OR instr(symbol,?1)>0) ORDER BY published DESC,id DESC LIMIT ?2 OFFSET ?3");
+        AND (?1='' OR instr(title,?1)>0 OR instr(symbol,?1)>0) ORDER BY {field} {direction},id DESC LIMIT ?2 OFFSET ?3");
         let mut items = db
             .prepare(&sql)?
             .query_map(params![term, limit, offset], |row| {

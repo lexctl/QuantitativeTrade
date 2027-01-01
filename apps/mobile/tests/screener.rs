@@ -234,6 +234,12 @@ fn auction_sheet_displays_ranked_watchlist() {
     app.press("竞价排名").unwrap();
     app.wait_for("1. 浦发银行").unwrap();
     app.wait_for("强度 2.500%").unwrap();
+    app.press("强度 2.500%").unwrap();
+    app.press("强度 2.500%").unwrap();
+    app.wait_for("id:back").unwrap();
+    app.wait_for("sh600000").unwrap();
+    app.press("id:back").unwrap();
+    app.wait_for("1. 浦发银行").unwrap();
 }
 
 #[test]

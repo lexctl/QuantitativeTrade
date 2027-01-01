@@ -32,6 +32,7 @@ impl Store {
             date,
             index,
             events: events(&db, date, false)?,
+            breadth: super::breadth::read(&db, date)?,
         })
     }
     pub(crate) fn unread_events(&self, date: NaiveDate) -> Result<Vec<Event>> {

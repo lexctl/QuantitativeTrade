@@ -6,6 +6,8 @@ mod review;
 mod screener;
 pub mod server;
 mod strategy;
+mod theme;
+mod sorting;
 
 use hc_ui::{BACKGROUND, INK, field, muted, primary, title};
 use nsh_base::input;
@@ -53,6 +55,8 @@ pub fn app_with_store(store: SecureStorage) -> impl IntoElement {
         )
     };
     let window = app_window().id("main").title("QuantitativeTrade");
+    #[cfg(target_os = "windows")]
+    let window = window.default_mode(nsh_core::desktop::WindowMode::Maximized);
     #[cfg(all(target_os = "windows", debug_assertions))]
     let window = window.title(move || {
         if connected.with(Option::is_some) {
@@ -96,6 +100,9 @@ fn connect(login: Login) -> impl IntoElement {
     let submit = move || login.submit(address.get(), token.get());
     view()
         .flex_1()
+        .w_full()
+        .max_w(px(460.0))
+        .self_center()
         .justify_center()
         .p_5()
         .gap_4()

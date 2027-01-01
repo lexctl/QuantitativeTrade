@@ -3,11 +3,94 @@ mod common;
 
 use common::{connect, health};
 use nsh_core::element::{HttpBody, HttpRequest};
-use nsh_core::prelude::{point, px};
+use nsh_core::prelude::{point, px, size};
 use nsh_testing::DragOptions;
 use serde_json::{Value, json};
 
 const INDICES_ROUTE: &str = "GET /quotes?symbols=sh000001,sz399001,sh000300";
+
+#[test]
+fn popularity_opens_from_market_and_filters_themes() {
+    use quant_core::popularity::{Entry, Frame, Plate, Report, Theme};
+    let day = "2026-12-28".parse().unwrap();
+    let time = "10:05:00".parse().unwrap();
+    let report = Report {
+        dates: vec![day],
+        times: vec![time],
+        frame: Some(Frame {
+            date: day, quote_date: day, time,
+            plates: vec![
+                Plate { name: "银行".into(), order: 1, change: Some(-1.2), ..Plate::default() },
+                Plate { name: "科技".into(), order: 2, change: Some(3.5), ..Plate::default() },
+            ],
+            rows: vec![Entry {
+                symbol: "sz000001".into(), name: "平安银行".into(), rank: 1,
+                themes: vec!["金融".into()], ..Entry::default()
+            }],
+            themes: vec![Theme { name: "金融".into(), members: 1, ..Theme::default() }],
+            ..Frame::default()
+        }),
+        ..Report::default()
+    };
+    let mut fixture = connect(vec![
+        health(), ("GET /watchlist", 200, json!([])),
+        (INDICES_ROUTE, 200, indices()),
+        ("GET /market/popularity", 200, json!(report)),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("人气雷达").unwrap();
+    app.press("人气雷达").unwrap();
+    app.wait_for("1  平安银行  sz000001").unwrap();
+    app.press("题材").unwrap();
+    app.wait_for("题材热度").unwrap();
+    app.press("金融   0.0 分").unwrap();
+    app.wait_for("1  平安银行  sz000001").unwrap();
+    app.press("回测").unwrap();
+    app.wait_for("等待盘中信号样本").unwrap();
+    app.press("返回市场").unwrap();
+    app.wait_for("人气雷达").unwrap();
+    app.set_viewport(size(px(1440.0), px(900.0))).unwrap();
+    app.wait_for("id:tab-popularity").unwrap();
+    app.press("id:tab-popularity").unwrap();
+    app.wait_for("综合热度榜").unwrap();
+    app.wait_for("平安银行").unwrap();
+    app.press("平安银行").unwrap();
+    app.wait_for("查看行情  ›").unwrap();
+    app.press("平安银行").unwrap();
+    app.wait_for("id:back").unwrap();
+    app.wait_for("sz000001").unwrap();
+    app.press("id:back").unwrap();
+    app.wait_for("综合热度榜").unwrap();
+    app.press("分榜明细").unwrap();
+    app.wait_for("雪球 (0)").unwrap();
+    app.press("说明").unwrap();
+    app.wait_for("数据来源与指标口径").unwrap();
+    app.press("回放与回测").unwrap();
+    app.wait_for("平均涨跌幅").unwrap();
+    app.wait_for("等待盘中信号样本").unwrap();
+    app.press("题材").unwrap();
+    app.press("金融").unwrap();
+    app.wait_for("SZ000001  平安银行").unwrap();
+    app.press("SZ000001  平安银行").unwrap();
+    app.wait_for("查看行情  ›").unwrap();
+    app.press("SZ000001  平安银行").unwrap();
+    app.wait_for("id:back").unwrap();
+    app.wait_for("sz000001").unwrap();
+    app.press("id:back").unwrap();
+    app.wait_for("SZ000001  平安银行").unwrap();
+    app.press("反馈").unwrap();
+    app.wait_for("开盘涨跌幅").unwrap();
+    app.press("退潮").unwrap();
+    app.wait_for("原名次").unwrap();
+    app.press("概念板块").unwrap();
+    app.wait_for("板块涨幅 ↕").unwrap();
+    app.press("板块涨幅 ↕").unwrap();
+    app.wait_for("板块涨幅 ▼").unwrap();
+    app.press("下跌").unwrap();
+    app.wait_for("共 1 个板块").unwrap();
+    assert!(app.screen().shows("涨幅第 2"));
+    assert!(app.screen().shows("-1.20%"));
+}
 
 fn etf_quote() -> Value {
     json!({
@@ -95,6 +178,219 @@ fn body_text(request: &HttpRequest) -> String {
 }
 
 #[test]
+fn opens_market_scan_and_checks_coverage() {
+    let mut report = quant_core::scan::Report::default();
+    report.status.expected = 100;
+    report.status.received = 99;
+    report.status.date = Some("2026-12-31".parse().unwrap());
+    report.rows.push(serde_json::from_value(json!({
+        "symbol":"bj920000", "name":"安徽凤凰", "time":"15:00:00", "industry":"汽车",
+        "price":8.89, "change":1.48, "amount":1000000, "plans":[]
+    })).unwrap());
+    let mut fixture = connect(vec![
+        health(),
+        (INDICES_ROUTE, 200, indices()),
+        ("GET /watchlist", 200, json!([])),
+        ("GET /market/radar", 200, json!({"dates":[],"times":[],"frame":null})),
+        ("GET /market/scan?mode=0&gap=3&offset=0&search=&industry=", 200, json!(report)),
+        ("GET /market/scan?mode=6&gap=3&offset=0&search=&industry=", 200, json!(report)),
+    ]);
+    let app = &mut fixture.app;
+    app.set_viewport(size(px(1440.0), px(900.0))).unwrap();
+    app.wait_for("id:tab-monitor").unwrap();
+    app.press("id:tab-monitor").unwrap();
+    app.press("全市场监控").unwrap();
+    app.wait_for("2026-12-31   ·   收到 99/100   ·   有效 0   ·   0.0 秒").unwrap();
+    app.press("安徽凤凰").unwrap();
+    app.wait_for("个股详情").unwrap();
+    app.press("安徽凤凰").unwrap();
+    app.wait_for("id:back").unwrap();
+    app.wait_for("bj920000").unwrap();
+    assert!(!app.screen().shows("用它写策略"));
+    app.press("id:back").unwrap();
+    app.wait_for("安徽凤凰").unwrap();
+    app.press("状态").unwrap();
+    app.wait_for("采集状态").unwrap();
+    app.press("封板雷达").unwrap();
+    app.wait_for("最新封板").unwrap();
+}
+
+#[test]
+fn radar_switches_lists_and_drills_into_topics() {
+    let mut fixture = connect(vec![
+        health(),
+        (INDICES_ROUTE, 200, indices()),
+        ("GET /watchlist", 200, json!([])),
+        ("GET /market/radar", 200, json!({
+            "dates":["2026-12-31"],"times":["14:40:00"],
+            "frame":{"date":"2026-12-31","time":"14:40:00","stocks":[
+                {"symbol":"sh600001","name":"样本甲","change":10.0,"price":11.0,"first":"09:30:00","last":"10:00:00","opens":1,"height":2,"fund":100.0,"floating":10000.0,"industry":"装备","topics":["机器人"],"reversal":true},
+                {"symbol":"sz000002","name":"样本乙","change":7.0,"price":10.7,"first":"09:32:00","last":null,"opens":1,"height":0,"fund":0.0,"floating":10000.0,"industry":"制造","topics":[],"reversal":false}
+            ]}
+        })),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("封板雷达").unwrap();
+    app.set_viewport(size(px(1440.0), px(900.0))).unwrap();
+    app.wait_for("id:tab-monitor").unwrap();
+    assert!(!app.screen().shows("封板雷达"));
+    app.press("id:tab-monitor").unwrap();
+    app.wait_for("样本甲").unwrap();
+    app.press("末封时间").unwrap();
+    app.wait_for("▼").unwrap();
+    app.press("末封时间").unwrap();
+    app.wait_for("▲").unwrap();
+    let name = "id:radar-stock-sh600001";
+    app.press_at(name, point(px(12.0), px(18.0))).unwrap();
+    app.wait_for("个股详情").unwrap();
+    app.press_at(name, point(px(12.0), px(18.0))).unwrap();
+    app.wait_for("id:back").unwrap();
+    app.press("id:back").unwrap();
+    app.wait_for("最新封板").unwrap();
+    app.press("连板梯队").unwrap();
+    app.wait_for("2连板").unwrap();
+    assert!(!app.screen().shows("样本乙"));
+    let bounds = |label| app.screen().layout(label).unwrap().unwrap().bounds;
+    assert_eq!(bounds("末封时间").origin.x, bounds("10:00:00").origin.x);
+    assert_eq!(bounds("质量分").origin.x, bounds("90").origin.x);
+    app.press("题材排行").unwrap();
+    app.wait_for("题材名称").unwrap();
+    let bounds = |label| app.screen().layout(label).unwrap().unwrap().bounds;
+    assert_eq!(bounds("题材名称").origin.x, bounds("机器人").origin.x);
+    assert!(bounds("100.0%").origin.x > bounds("机器人").origin.x);
+    app.press("机器人").unwrap();
+    app.wait_for("最新封板").unwrap();
+    assert!(!app.screen().shows("样本乙"));
+    app.press("重置").unwrap();
+    app.set_viewport(size(px(393.0), px(852.0))).unwrap();
+    app.wait_for("样本甲  600001").unwrap();
+    app.press("梯队").unwrap();
+    app.wait_for("2连板").unwrap();
+    app.press("双榜").unwrap();
+    app.press("炸板股").unwrap();
+    app.wait_for("样本乙  000002").unwrap();
+    app.press("题材").unwrap();
+    app.wait_for("题材名称").unwrap();
+    app.wait_for("机器人").unwrap();
+    app.press("机器人").unwrap();
+    app.wait_for("样本甲  600001").unwrap();
+    for width in [1920.0, 1440.0, 1200.0, 960.0] {
+        app.set_viewport(size(px(width), px(900.0))).unwrap();
+        app.wait_for("最新封板").unwrap();
+        app.press("重置").unwrap();
+        app.wait_for("样本乙").unwrap();
+        let bounds = |label| app.screen().layout(label).unwrap().unwrap().bounds;
+        let left = bounds("样本甲");
+        let right = bounds("样本乙");
+        let footer = bounds("回放时间");
+        assert!(left.origin.y.0 < 390.0, "{left:?}");
+        assert!(right.origin.x.0 > width / 2.0, "{right:?}");
+        assert_eq!(left.origin.y, right.origin.y);
+        assert!(footer.origin.y.0 > 790.0, "{footer:?}");
+        app.press("开板最多").unwrap();
+        app.press("连板优先").unwrap();
+    }
+    app.set_viewport(size(px(393.0), px(852.0))).unwrap();
+    app.wait_for("样本甲  600001").unwrap();
+    app.press("返回市场").unwrap();
+    app.wait_for("封板雷达").unwrap();
+}
+
+#[test]
+fn watch_management_can_cancel_then_delete_all_including_missing_quotes() {
+    let mut fixture = connect(vec![
+        health(),
+        (INDICES_ROUTE, 200, indices()),
+        (
+            "GET /watchlist/groups",
+            200,
+            json!({"symbols":["sh510300","sz000001"],"groups":{}}),
+        ),
+        (
+            "GET /quotes?symbols=sh510300,sz000001",
+            200,
+            json!([etf_quote()]),
+        ),
+        (
+            "POST /watchlist/groups",
+            200,
+            json!({"symbols":[],"groups":{}}),
+        ),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("id:row-sh510300").unwrap();
+    app.press("自选管理").unwrap();
+    app.wait_for("id:pick-sz000001").unwrap();
+    app.press("全选当前").unwrap();
+    app.wait_for("已选 2 只").unwrap();
+    app.press("删除自选").unwrap();
+    app.press("取消").unwrap();
+    assert!(
+        !fixture
+            .network
+            .requests()
+            .iter()
+            .any(|request| request.method == "POST")
+    );
+    app.press("删除自选").unwrap();
+    app.press("确认删除").unwrap();
+    app.wait_for("自选里还没有标的").unwrap();
+    let post = fixture
+        .network
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "POST")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body_text(&post)).unwrap(),
+        json!({"action":"unwatch","symbols":["sh510300","sz000001"]})
+    );
+}
+
+#[test]
+fn watch_analysis_in_a_group_submits_custom_prompt_for_whole_list() {
+    let mut run =
+        json!({"id":7,"model":"test-model","symbols":["sh510300","sz000001"],"missing":[]});
+    let started = run.clone();
+    run["report"] = json!("两只标的的强弱对比");
+    let mut fixture = connect(vec![
+        health(),
+        (INDICES_ROUTE, 200, indices()),
+        (
+            "GET /watchlist/groups",
+            200,
+            json!({"symbols":["sh510300","sz000001"],"groups":{"银行":["sz000001"]}}),
+        ),
+        (
+            "GET /quotes?symbols=sh510300,sz000001",
+            200,
+            json!([etf_quote(), bank_quote()]),
+        ),
+        ("POST /watchlist/analysis", 202, started),
+        ("GET /watchlist/analysis/7", 200, run),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("id:row-sh510300").unwrap();
+    app.press("id:group-false-银行").unwrap();
+    app.press("AI 分析").unwrap();
+    app.wait_for("全部自选 · 2 只 · 最新行情").unwrap();
+    app.clear("id:watch-prompt").unwrap();
+    app.type_text("id:watch-prompt", "比较换手率").unwrap();
+    app.press("分析全部自选").unwrap();
+    app.wait_for("两只标的的强弱对比").unwrap();
+    let post = fixture
+        .network
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "POST")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body_text(&post)).unwrap(),
+        json!({"prompt":"比较换手率"})
+    );
+}
+
+#[test]
 fn opens_pulse_and_filters_watchlist_by_group() {
     let mut fixture = connect(vec![
         health(),
@@ -112,7 +408,13 @@ fn opens_pulse_and_filters_watchlist_by_group() {
         (
             "GET /market/pulse",
             200,
-            json!({"date":"2026-12-29","index":null,"events":[
+            json!({"date":"2026-12-29","index":null,"breadth":{
+                "previous":"2026-12-28",
+                "turnover":[{"time":"09:35:00","amount":1200000000.,"prior":1000000000.}],
+                "popular":{"date":"2026-12-28","ranked_at":"15:00:00","time":"09:35:00",
+                    "total":20,"quoted":18,"positive":12,"sealed":1,"mean":1.25,"opening":0.5,"opened":17},
+                "boards":[{"time":"09:35:15","sealed":7,"broken":3,"resealed":2}]
+            },"events":[
                 {"id":1,"date":"2026-12-29","time":"13:34:00","symbol":"sz000001","name":"平安银行","reason":"快速拉升","price":11.2,"close":11.3,"unread":false}
             ]}),
         ),
@@ -122,9 +424,50 @@ fn opens_pulse_and_filters_watchlist_by_group() {
     app.press("id:group-false-银行").unwrap();
     app.wait_for("id:row-sz000001").unwrap();
     assert!(!app.screen().shows("沪深300ETF"));
+    app.press("沪深同期增幅").unwrap();
+    app.wait_for("09:35  沪深累计 12.0 亿\n12-28 同期 10.0 亿  ·  +2.0 亿\n09:35 +20.00%").unwrap();
+    app.press("人气前20反馈").unwrap();
+    app.wait_for("2026-12-28 15:00 榜单  ·  09:35 行情\n平均涨跌 +1.25%（18/20）  ·  上涨 12  涨停 1\n开盘平均 +0.50%（17 只）").unwrap();
+    app.press("封板率").unwrap();
+    app.wait_for("09:35  涨停 7  ·  炸板 3  ·  回封 2\n缺前一交易日收盘榜，晋级率待补").unwrap();
+    app.press("封板率").unwrap();
     app.press("异动提醒").unwrap();
     app.wait_for("快速拉升 · 触发 11.200 · 至收盘 +0.89%")
         .unwrap();
+}
+
+#[test]
+fn resizing_reflows_navigation_and_market_without_losing_the_query() {
+    let mut fixture = connect(vec![
+        health(),
+        ("GET /watchlist", 200, json!([])),
+        (INDICES_ROUTE, 200, indices()),
+    ]);
+    let app = &mut fixture.app;
+    app.wait_for("3,342.01").unwrap();
+    app.type_text("id:query", "510300").unwrap();
+    for (width, height, wide) in [
+        (1200.0, 760.0, true),
+        (393.0, 852.0, false),
+        (960.0, 600.0, true),
+    ] {
+        app.set_viewport(size(px(width), px(height))).unwrap();
+        app.wait_for("510300").unwrap();
+        let bounds = |selector| app.screen().layout(selector).unwrap().unwrap().bounds;
+        let market = bounds("id:tab-market");
+        let profile = bounds("id:tab-profile");
+        let index = bounds("上证指数");
+        let query = bounds("id:query");
+        if wide {
+            assert!(market.origin.y < profile.origin.y);
+            assert!(market.origin.x + market.size.width <= index.origin.x);
+            assert!(index.origin.x + index.size.width < query.origin.x);
+        } else {
+            assert!(market.origin.x < profile.origin.x);
+            assert!(market.origin.y > query.origin.y);
+            assert!(index.origin.y + index.size.height < query.origin.y);
+        }
+    }
 }
 
 #[test]
@@ -156,8 +499,78 @@ fn shows_indices_and_the_watchlist() {
     assert!(app.screen().shows("平安银行"));
     assert!(app.screen().shows("11.20"));
     assert!(app.screen().shows("-0.88%"));
+    app.press("现价").unwrap();
+    app.wait_for("▼").unwrap();
+    let top = |label| app.screen().layout(label).unwrap().unwrap().bounds.origin.y;
+    assert!(top("平安银行") < top("沪深300ETF"));
+    app.press("现价").unwrap();
+    app.wait_for("▲").unwrap();
+    let top = |label| app.screen().layout(label).unwrap().unwrap().bounds.origin.y;
+    assert!(top("沪深300ETF") < top("平安银行"));
     // The trading date of the quotes.
     assert!(app.screen().shows("2026-12-28"));
+}
+
+#[test]
+fn finds_limit_up_index_by_code_and_name() {
+    let mut fixture = connect(vec![
+        health(),
+        ("GET /watchlist", 200, json!([])),
+        (INDICES_ROUTE, 200, indices()),
+        (
+            "GET /market/pulse",
+            200,
+            json!({"date":"2026-12-29", "events":[], "index":{
+                "date":"2026-12-29", "time":"10:15:00", "previous":100.0,
+                "latest":102.0, "change_pct":2.0, "from_0930_pct":1.0, "from_high_pct":0.0
+            }}),
+        ),
+    ]);
+    let app = &mut fixture.app;
+    for query in ["883900", "昨日涨停表现", "昨日涨停"] {
+        app.wait_for("搜索标的").unwrap();
+        app.press("搜索标的").unwrap();
+        app.type_text("id:query", query).unwrap();
+        app.press("搜索").unwrap();
+        app.wait_for("昨日涨停表现").unwrap();
+        app.wait_for("同花顺 883900").unwrap();
+        app.wait_for("102.000  +2.00%  ·  2026-12-29 10:15").unwrap();
+        app.wait_for("id:add-883900").unwrap();
+        app.press("id:back-to-watch").unwrap();
+    }
+}
+
+#[test]
+fn searches_ths_indices_alongside_shares() {
+    let mut fixture = connect(vec![
+        health(),
+        ("GET /watchlist", 200, json!([])),
+        (INDICES_ROUTE, 200, indices()),
+        (
+            "GET /instruments?q=*",
+            200,
+            json!([{"symbol":"sz000001", "name":"平安银行"}]),
+        ),
+    ]);
+    let app = &mut fixture.app;
+    for (query, name, code) in [
+        ("883958", "昨日连板", "883958"),
+        ("同花顺 883918", "昨日炸板股", "883918"),
+        ("银行", "银行", "881155"),
+        ("机器人", "人形机器人", "886069"),
+    ] {
+        app.wait_for("搜索标的").unwrap();
+        app.press("搜索标的").unwrap();
+        app.type_text("id:query", query).unwrap();
+        app.press("搜索").unwrap();
+        app.wait_for(name).unwrap();
+        app.wait_for(&format!("id:result-{code}")).unwrap();
+        app.wait_for(&format!("id:add-{code}")).unwrap();
+        if query == "银行" {
+            app.wait_for("id:add-sz000001").unwrap();
+        }
+        app.press("id:back-to-watch").unwrap();
+    }
 }
 
 #[test]

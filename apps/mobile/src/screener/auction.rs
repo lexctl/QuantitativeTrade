@@ -1,10 +1,11 @@
 use super::{Session, format_amount, format_percent};
-use hc_ui::{AMBER, INK, MINT, card, heading, muted, title};
+use crate::theme::{AMBER, INK, NAVY, card, heading, muted, title};
 use nsh_core::prelude::*;
 use quant_core::screener::AuctionRanking;
 use std::time::Duration;
 
 pub(super) fn sheet(session: Session) -> impl IntoElement {
+    let sort = crate::sorting::Sort::new();
     let result = signal(None::<AuctionRanking>);
     let message = signal(String::from("正在读取竞价行情…"));
     spawn(async move {
@@ -63,19 +64,39 @@ pub(super) fn sheet(session: Session) -> impl IntoElement {
                     .text_size(px(14.0))
             },
         ))
+        .child(when(
+            move || result.with(|ranking| ranking.as_ref().is_some_and(|data| !data.rows.is_empty())),
+            move || sort.headings(&[
+                ("排名", false), ("名称", false), ("代码", false), ("强度", true),
+                ("开盘涨幅", true), ("竞价成交额", true),
+            ]),
+        ))
         .child(each(
             move || {
-                result.with(|value| {
-                    value
-                        .as_ref()
-                        .map(|ranking| ranking.rows.iter().cloned().enumerate().collect::<Vec<_>>())
+                let rows = result.with(|value| {
+                    value.as_ref().map(|ranking| ranking.rows.iter().cloned().enumerate().collect::<Vec<_>>())
                         .unwrap_or_default()
+                });
+                sort.apply(rows, |order, (rank, left), (other, right)| match order.column {
+                    0 => order.cmp(rank, other),
+                    1 => order.cmp(&left.name, &right.name),
+                    2 => order.cmp(&left.symbol, &right.symbol),
+                    3 => order.cmp(&left.strength_pct, &right.strength_pct),
+                    4 => order.cmp(&left.change_pct, &right.change_pct),
+                    _ => order.cmp(&left.amount, &right.amount),
                 })
             },
             |(_, row)| row.symbol.clone(),
             move |entry, _| {
                 card(
                     view()
+                        .role(AccessibilityRole::Button)
+                        .on_press(crate::market::stock_press(session, move || {
+                            entry.with_untracked(|(_, row)| crate::server::Instrument {
+                                symbol: row.symbol.clone(),
+                                name: row.name.clone(),
+                            })
+                        }))
                         .gap_2()
                         .child(
                             view()
@@ -97,7 +118,7 @@ pub(super) fn sheet(session: Session) -> impl IntoElement {
                                         })
                                     })
                                     .text_size(px(15.0))
-                                    .text_color(MINT),
+                                    .text_color(NAVY),
                                 ),
                         )
                         .child(muted(move || {

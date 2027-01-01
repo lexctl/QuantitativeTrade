@@ -3,6 +3,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WatchAnalysis {
+    pub id: u64,
+    pub symbols: Vec<String>,
+    pub model: String,
+    pub missing: Vec<String>,
+    pub report: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub id: i64,
     pub date: NaiveDate,
@@ -20,6 +30,66 @@ pub struct Pulse {
     pub date: NaiveDate,
     pub index: Option<crate::screener::LimitUpIndex>,
     pub events: Vec<Event>,
+    #[serde(default)]
+    pub breadth: Breadth,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Breadth {
+    pub previous: Option<NaiveDate>,
+    pub turnover: Vec<Turnover>,
+    pub popular: Option<PopularFeedback>,
+    pub boards: Vec<BoardPoint>,
+    pub promotion: Option<[Promotion; 4]>,
+}
+
+impl Breadth {
+    pub fn is_empty(&self) -> bool {
+        self.turnover.is_empty() && self.popular.is_none() && self.boards.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Turnover {
+    pub time: NaiveTime,
+    pub amount: f64,
+    pub prior: Option<f64>,
+}
+
+impl Turnover {
+    pub fn change(&self) -> Option<f64> {
+        self.prior
+            .filter(|amount| *amount > 0.0)
+            .map(|amount| (self.amount / amount - 1.0) * 100.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PopularFeedback {
+    pub date: NaiveDate,
+    pub ranked_at: NaiveTime,
+    pub time: NaiveTime,
+    pub total: usize,
+    pub quoted: usize,
+    pub positive: usize,
+    pub sealed: usize,
+    pub mean: Option<f64>,
+    pub opening: Option<f64>,
+    pub opened: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BoardPoint {
+    pub time: NaiveTime,
+    pub sealed: usize,
+    pub broken: usize,
+    pub resealed: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Promotion {
+    pub eligible: usize,
+    pub advanced: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -49,10 +119,30 @@ pub enum Edit {
         name: String,
         symbols: Vec<String>,
     },
+    Unwatch {
+        symbols: Vec<String>,
+    },
+}
+
+pub fn is_ths_index(code: &str) -> bool {
+    code.len() == 6 && code.starts_with("88") && code.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+pub fn is_watch_symbol(symbol: &str) -> bool {
+    crate::strategy::is_symbol(symbol) || is_ths_index(symbol)
 }
 
 impl Book {
     pub fn edit(&mut self, edit: Edit, max: usize) -> Result<(), String> {
+        if let Edit::Add { symbols, .. } | Edit::Unwatch { symbols } = &edit
+            && (symbols.is_empty()
+                || symbols.len() > max
+                || !symbols
+                    .iter()
+                    .all(|symbol| is_watch_symbol(symbol)))
+        {
+            return Err("请选择有效的股票、ETF 或同花顺指数".into());
+        }
         let new_name = |name: String| {
             let name = name.trim().to_owned();
             if name.is_empty()
@@ -86,15 +176,13 @@ impl Book {
                 .get_mut(&name)
                 .ok_or_else(missing)?
                 .retain(|member| !symbols.contains(member)),
-            Edit::Add { symbols, group } => {
-                if symbols.is_empty()
-                    || symbols.len() > max
-                    || !symbols
-                        .iter()
-                        .all(|symbol| crate::strategy::is_symbol(symbol))
-                {
-                    return Err("请选择有效的股票或 ETF".into());
+            Edit::Unwatch { symbols } => {
+                self.symbols.retain(|symbol| !symbols.contains(symbol));
+                for members in self.groups.values_mut() {
+                    members.retain(|symbol| !symbols.contains(symbol));
                 }
+            }
+            Edit::Add { symbols, group } => {
                 let mut ordered = self.symbols.clone();
                 for symbol in &symbols {
                     if !ordered.contains(symbol) {

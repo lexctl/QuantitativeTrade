@@ -34,16 +34,28 @@ pub(super) fn sheet(session: Session, state: State, market: market::State) -> im
             timer(Duration::from_secs(5)).await;
         }
     });
+    let candidate_sort = crate::sorting::Sort::new();
+    let monitor_sort = crate::sorting::Sort::new();
+    let compare = |order: crate::sorting::Order, left: &Candidate, right: &Candidate| {
+        match order.column {
+            0 => order.cmp(&left.name, &right.name),
+            1 => order.cmp(&left.symbol, &right.symbol),
+            2 => order.cmp(&left.cap, &right.cap),
+            3 => order.cmp(&left.last_limit, &right.last_limit),
+            _ => order.cmp(&left.broken_limit, &right.broken_limit),
+        }
+    };
     let candidates = move || {
-        report.with(|data| {
+        let rows = report.with(|data| {
             data.pool
                 .as_ref()
                 .map(|pool| pool.rows.clone())
                 .unwrap_or_default()
-        })
+        });
+        candidate_sort.apply(rows, compare)
     };
     let monitors = move || {
-        report.with(|data| {
+        let rows = report.with(|data| {
             data.today
                 .as_ref()
                 .map(|today| {
@@ -55,6 +67,13 @@ pub(super) fn sheet(session: Session, state: State, market: market::State) -> im
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
+        });
+        monitor_sort.apply(rows, |order, left, right| match order.column {
+            5 => order.optional(left.strong(), right.strong()),
+            6 => order.optional(left.lift(), right.lift()),
+            7 => order.optional(left.strength(), right.strength()),
+            8 => order.optional(left.latest.as_ref().map(|row| row.price), right.latest.as_ref().map(|row| row.price)),
+            _ => compare(order, &left.candidate, &right.candidate),
         })
     };
     view().gap_3().child(title("次日弱转强"))
@@ -64,13 +83,20 @@ pub(super) fn sheet(session: Session, state: State, market: market::State) -> im
  .child(text(move ||report.with(|data|data.pool.as_ref().map(|pool|format!("{} 盘后候选 · {} 只",pool.baseline,pool.rows.len())).unwrap_or_default())).text_color(INK))
  .child(when(move ||candidates().is_empty(),||muted("本期没有符合条件的股票。")))
  .child(when(move ||!candidates().is_empty(),move ||groups::batch(session,market,state.candidates,move ||candidates().into_iter().map(|item|item.symbol).collect(),false)))
+    .child(when(move || !candidates().is_empty(), move || candidate_sort.headings(&[
+        ("名称", false), ("代码", false), ("市值", true), ("上次涨停", true), ("触板价", true),
+    ])))
  .child(each(candidates,|item:&Candidate|item.symbol.clone(),move |item,_|view().flex_row().items_center().child(groups::check(state.candidates,item.get_untracked().symbol)).child(candidate(session,market,item.get_untracked())))))))
  .child(card(view().gap_2().child(heading("09:20–09:25 自选竞价"))
  .child(muted(format!("09:25 撮合价较 09:20 首次有效指示价抬升 ≥ {MIN_LIFT}%，竞价成交额占昨成交额 ≥ {MIN_STRENGTH}% 判为强。强股优先，同档按成交额占比降序。")))
  .child(groups::selector(market,false))
  .child(muted(move ||report.with(|data|data.today.as_ref().map(|today|format!("{} 竞价 · {} 入选",today.date,today.baseline)).unwrap_or_else(||"等待下一交易日竞价采集".into()))))
  .child(when(move ||report.with(|data|data.today.is_some()) && monitors().is_empty(),||muted("当前范围暂无候选。")))
- .child(each(monitors,|row:&Monitor|row.candidate.symbol.clone(),move |row,_|view().gap_2().child(divider()).child(view().flex_row().child(candidate(session,market,row.get_untracked().candidate))).child(text(move ||row.with(|item|summary(item,market))).text_color(MINT).text_size(px(14.0)))))))
+    .child(when(move || !monitors().is_empty(), move || monitor_sort.headings(&[
+        ("名称", false), ("代码", false), ("市值", true), ("上次涨停", true), ("触板价", true),
+        ("强弱", true), ("抬升", true), ("强度", true), ("最新价", true),
+    ])))
+ .child(each(monitors,|row:&Monitor|row.candidate.symbol.clone(),move |row,_|view().gap_2().child(divider()).child(view().flex_row().child(candidate(session,market,row.get_untracked().candidate))).child(text(move ||row.with(|item|summary(item,market))).text_color(NAVY).text_size(px(14.0)))))))
 }
 fn candidate(session: Session, market: market::State, item: Candidate) -> impl IntoElement {
     let symbol = item.symbol.clone();

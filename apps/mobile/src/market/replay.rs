@@ -155,7 +155,7 @@ pub(super) fn panel(session: Session, state: State, replay: Replay) -> impl Into
                                 })
                             })
                             .tabular_nums()
-                            .text_color(MINT),
+                            .text_color(NAVY),
                         )
                         .child(when(
                             move || state.period.get() != chart::INTRADAY,
@@ -196,7 +196,7 @@ pub(super) fn panel(session: Session, state: State, replay: Replay) -> impl Into
                                                     "回放"
                                                 }
                                             })
-                                            .text_color(MINT),
+                                            .text_color(NAVY),
                                         ),
                                 )
                                 .child(secondary("后日", replay.task.busy, move || {

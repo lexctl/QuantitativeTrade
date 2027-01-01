@@ -14,7 +14,8 @@ pub(super) async fn report(State(services): Shared, Query(filter): Query<Filter>
     if filter.date.is_none()
         && result.events.is_empty()
         && result.index.is_none()
-        && let Some((baseline, _)) = services.store.latest_screen()?
+        && result.breadth.is_empty()
+        && let Some(baseline) = services.store.latest_screen()?.map(|(day, _)| day).max(services.store.latest_pulse_date()?)
         && baseline < date
     {
         result = services.store.pulse(baseline)?;
@@ -143,6 +144,18 @@ impl Tracker {
                     price: quote.price,
                 });
                 updated = true;
+            }
+            if let Some(limit) = quote.limit_up
+                && !quant_core::symbol::is_etf(&quote.symbol)
+                && quote.high < limit
+                && quote.price < limit
+                && quote.price >= limit * 0.98
+                && services.store.watch_event(
+                    at, &quote.symbol, &quote.name, "near_limit", quote.price,
+                    &format!("临近涨停 · 距涨停价 {limit:.2} 还差 {:.2}%", (limit - quote.price) / limit * 100.0),
+                )?
+            {
+                services.changes.send_replace(());
             }
             if let Some(change) = self.change(&quote.symbol, at, quote.price)
                 && change.abs() >= 3.0

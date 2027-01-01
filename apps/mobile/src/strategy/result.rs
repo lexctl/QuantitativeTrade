@@ -1,31 +1,31 @@
 //! The backtest result: return against buy and hold, the metrics grid, the
 //! equity curve, the trades and the signals that could not be traded.
 
-use hc_ui::{
-    AMBER, FALL, INK, LINE, MINT, MUTED, RISE, card, heading, muted, paint, percent, trend,
+use crate::theme::{
+    AMBER, FALL, INK, LINE, NAVY, MUTED, RISE, card, heading, muted, paint, percent, trend,
 };
 use nsh_core::canvas::{CanvasTextAlign, CanvasTextBaseline, LineCap, LineJoin};
 use nsh_core::prelude::*;
 use quant_core::backtest::{Side, Skipped, Trade};
 
-use super::{State, divider, header, link_button, tag};
+use super::{State, divider, link_button, tag};
 use crate::server::Report;
 
 /// Trades and skipped signals shown before "展开全部".
 const SHOWN: usize = 3;
 
-pub(super) fn screen(state: State) -> impl IntoElement {
+pub(super) fn screen(state: State, wide: Signal<bool>) -> impl IntoElement {
     view()
-        .p_5()
-        .gap_4()
-        .child(header(state, "策略", "回测结果"))
+        .px_4()
+        .py_3()
+        .gap_3()
         .child(when(
             move || state.outcome.with(Option::is_some),
-            move || body(state),
+            move || body(state, wide),
         ))
 }
 
-fn body(state: State) -> impl IntoElement {
+fn body(state: State, wide: Signal<bool>) -> impl IntoElement {
     view()
         .gap_4()
         .child(intro(state))
@@ -37,8 +37,11 @@ fn body(state: State) -> impl IntoElement {
             },
             move || stale_note(state),
         ))
-        .child(summary_card(state))
-        .child(chart_card(state))
+        .child(crate::home::columns(
+            wide,
+            summary_card(state),
+            chart_card(state),
+        ))
         .child(trades_card(state))
         .child(when(
             move || {
@@ -390,7 +393,7 @@ fn equity_painter(width: f32, height: f32, report: &Report) -> Painter {
         .line_dash(&[]);
     // The area between the curve and zero, then the curve itself.
     p = p
-        .fill_color(MINT.alpha(0.12))
+        .fill_color(NAVY.alpha(0.12))
         .begin_path()
         .move_to(x(0), y_zero);
     for (i, value) in returns.iter().enumerate() {
@@ -409,7 +412,7 @@ fn equity_painter(width: f32, height: f32, report: &Report) -> Painter {
         };
     }
     p = p
-        .stroke_color(MINT)
+        .stroke_color(NAVY)
         .line_width(2.0)
         .line_join(LineJoin::Round)
         .line_cap(LineCap::Round)
@@ -447,6 +450,7 @@ fn never_bought(report: &Report) -> bool {
 }
 
 fn trades_card(state: State) -> impl IntoElement {
+    let sort = crate::sorting::Sort::new();
     let count = move || {
         state.outcome.with(|o| {
             o.as_ref()
@@ -488,6 +492,10 @@ fn trades_card(state: State) -> impl IntoElement {
                 },
                 || view().py(px(8.0)).child(muted("这段时间没有成交")),
             ))
+            .child(when(move || count() > 0, move || sort.headings(&[
+                ("买入日期", false), ("卖出日期", false), ("买入价", true), ("卖出价", true),
+                ("股数", true), ("费用", true), ("盈亏", true),
+            ])))
             .child(each(
                 move || {
                     state.outcome.with(|o| {
@@ -500,13 +508,23 @@ fn trades_card(state: State) -> impl IntoElement {
                         } else {
                             trades.len().min(SHOWN)
                         };
-                        trades[..shown].iter().cloned().enumerate().collect()
+                        let sorted = sort.apply(trades.iter().cloned().enumerate().collect(), |order, (_, left), (_, right)| {
+                            match order.column {
+                                0 => order.cmp(&left.entry_date, &right.entry_date),
+                                1 => order.cmp(&left.exit_date, &right.exit_date),
+                                2 => order.cmp(&left.entry_price, &right.entry_price),
+                                3 => order.cmp(&left.exit_price, &right.exit_price),
+                                4 => order.cmp(&left.shares, &right.shares),
+                                5 => order.cmp(&left.fees, &right.fees),
+                                _ => order.cmp(&left.profit, &right.profit),
+                            }
+                        });
+                        sorted.into_iter().take(shown).collect::<Vec<_>>()
                     })
                 },
                 |item: &(usize, Trade)| item.0,
-                |item, _| {
-                    let (index, trade) = item.get();
-                    trade_row(trade, index > 0)
+                |item, index| {
+                    trade_row(item.get().1, index.get() > 0)
                 },
             ))
             .child(when(
@@ -601,6 +619,7 @@ fn trade_row(trade: Trade, divided: bool) -> impl IntoElement {
 }
 
 fn skipped_card(state: State) -> impl IntoElement {
+    let sort = crate::sorting::Sort::new();
     let count = move || {
         state.outcome.with(|o| {
             o.as_ref()
@@ -624,6 +643,7 @@ fn skipped_card(state: State) -> impl IntoElement {
                             .tabular_nums(),
                     ),
             )
+            .child(sort.headings(&[("日期", false), ("方向", false), ("原因", false)]))
             .child(each(
                 move || {
                     state.outcome.with(|o| {
@@ -636,13 +656,19 @@ fn skipped_card(state: State) -> impl IntoElement {
                         } else {
                             skipped.len().min(SHOWN)
                         };
-                        skipped[..shown].iter().cloned().enumerate().collect()
+                        let sorted = sort.apply(skipped.iter().cloned().enumerate().collect(), |order, (_, left), (_, right)| {
+                            match order.column {
+                                0 => order.cmp(&left.date, &right.date),
+                                1 => order.cmp(&matches!(left.side, Side::Sell), &matches!(right.side, Side::Sell)),
+                                _ => order.cmp(&left.reason, &right.reason),
+                            }
+                        });
+                        sorted.into_iter().take(shown).collect::<Vec<_>>()
                     })
                 },
                 |item: &(usize, Skipped)| item.0,
-                |item, _| {
-                    let (index, skipped) = item.get();
-                    skipped_row(skipped, index > 0)
+                |item, index| {
+                    skipped_row(item.get().1, index.get() > 0)
                 },
             ))
             .child(when(

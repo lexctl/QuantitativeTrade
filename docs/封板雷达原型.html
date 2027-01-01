@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>封板雷达 · 市场观察</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0d1118;
+  --panel: #151b25;
+  --line: #28313e;
+  --muted: #97a7bd;
+  --text: #edf2fc;
+  --mint: #58e0c2;
+  --red: #ff727e;
+  --green: #45d6a1;
+  --blue: #81aeff;
+  --gold: #ffc373;
+  --tint: #183635;
+}
+* {box-sizing: border-box}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 Inter, 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+button, input, select {background: none; border: 0; font: inherit; color: inherit; padding: 0; min-width: 0}
+button, select, [data-stock], input[type=range], label {cursor: pointer}
+button:hover, select:hover {color: var(--mint)}
+button:focus-visible, input:focus-visible, select:focus-visible {outline: 2px solid var(--blue)}
+button {white-space: nowrap}
+input {accent-color: var(--mint)}
+option {background: var(--panel)}
+small {font-size: 12px; color: var(--muted); font-weight: 400}
+header, footer {background: var(--panel)}
+header {border-bottom: 1px solid var(--line)}
+.wrap {max-width: 1780px; padding: 0 24px; margin: auto}
+.row, nav, .title, .filters, .switch, .brand, .playback {display: flex; align-items: center; gap: 12px}
+.top {min-height: 64px; gap: clamp(24px,4vw,72px)}
+.brand {font-size: 19px; font-weight: 700; letter-spacing: 1px}
+.mark {display: flex; height: 31px; width: 31px; border-radius: 9px; background: var(--mint); gap: 3px; justify-content: center; align-items: end; padding-bottom: 7px}
+.mark i {width: 4px; background: #103132; height: 8px; border-radius: 1px}
+.mark i:nth-child(2) {height: 17px}
+.mark i:last-child {height: 13px}
+nav {gap: 30px}
+nav button {color: #b3bfd0; height: 64px; font-size: 15px; position: relative}
+nav button.active {color: var(--mint); font-weight: 600}
+nav button.active:after {content: ''; position: absolute; inset: auto 0 0; height: 3px; background: var(--mint)}
+.end {margin-left: auto}
+.pill {font-size: 12px; padding: 3px 8px; color: var(--gold); background: #372f26; border-radius: 5px}
+#help, .close {width: 24px; height: 24px; border: 1px solid #4d5969; color: var(--muted); border-radius: 50%}
+#help:hover, .close:hover {border-color: var(--mint); color: var(--mint)}
+#metrics {display: grid; grid-template-columns: repeat(5,1fr); margin: 18px 0; padding: 18px 0}
+.card {background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden}
+.stat {display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 0 clamp(14px,1.65vw,30px)}
+.stat + .stat {border-left: 1px solid var(--line)}
+.stat span {color: #b5c1d2; font-size: 13px; white-space: nowrap}
+.stat strong {font: 600 32px/1.25 Inter, Arial, sans-serif; display: block; color: var(--color); margin-top: 5px}
+.stat small {margin-left: 5px}
+canvas {display: block; width: 100%; height: 100%}
+.spark {width: 47%; height: 46px; align-self: end; margin-bottom: 5px}
+.ring {width: 52px; aspect-ratio: 1; background: conic-gradient(var(--blue) var(--value), #283446 0); border-radius: 50%; position: relative}
+.ring:after {content: ''; position: absolute; inset: 6px; border-radius: 50%; background: var(--panel)}
+.filters {margin-bottom: 16px; gap: 18px; color: #b7c5d6; font-size: 13px; flex-wrap: wrap}
+.switch, select, .search, .outline {border: 1px solid var(--line); background: var(--panel); border-radius: 7px; height: 36px; padding: 0 10px}
+.switch {padding: 3px; gap: 2px}
+.switch button {border-radius: 5px; padding: 0 14px; height: 100%}
+.switch .active, .primary {color: var(--mint); background: var(--tint); font-weight: 600}
+.filters label {gap: 6px}
+.filter-check input {width: 15px; height: 15px; margin: 0}
+.search {width: 220px; margin-left: auto; display: flex; align-items: center}
+.search input {width: 100%; padding-left: 5px}
+.search:before {content: ''; width: 11px; height: 11px; border: 1.6px solid var(--muted); border-radius: 50%; flex: none}
+.search:after {content: ''; position: absolute; width: 6px; height: 1.5px; background: var(--muted); transform: translate(10px,6px) rotate(45deg)}
+::placeholder {color: #8696ab}
+#content {padding-bottom: 98px}
+.boards {display: grid; grid-template-columns: 1.1fr 1fr; gap: 16px}
+.title {height: 54px; padding: 0 17px; border-bottom: 1px solid var(--line); gap: 8px}
+.title strong {font-size: 16px}
+.title:before {content: ''; width: 4px; height: 16px; background: var(--accent); border-radius: 2px; margin-right: 2px}
+.count {font: 600 13px Arial; background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); border-radius: 5px; padding: 3px 7px}
+.title button {font-size: 13px; color: var(--muted)}
+.title .selected, .title button:hover {color: var(--accent)}
+.divider {height: 13px; width: 1px; margin: 0 4px; background: #374251}
+table {border-collapse: collapse; width: 100%; white-space: nowrap; text-align: left}
+th, td {padding: 0 6px; border-bottom: 1px solid #242c38; height: 57px; font-size: 13px}
+th {height: 37px; color: var(--muted); font-size: 12px; font-weight: 400; background: #19212d}
+th:first-child, td:first-child {padding-left: 14px}
+th:last-child, td:last-child {padding-right: 16px; text-align: right}
+th .selected {color: var(--mint)}
+tr:last-child td {border-bottom: 0}
+tbody tr:hover {background: #1c2835}
+.star {font: 20px Arial; color: #73839b; width: 21px; margin-right: 6px; vertical-align: middle}
+.star.on, .gold {color: var(--gold)}
+.stock {display: inline-block; vertical-align: middle; text-align: left; font-size: 14px; font-weight: 600}
+.stock small {display: block; font: 12px/1.45 Arial; letter-spacing: .5px; margin-top: 2px}
+.up {color: var(--red)}
+.down {color: var(--green)}
+.soft {color: var(--muted)}
+.money {font: 600 14px Arial}
+.level {color: var(--red); background: #3c2631; border-radius: 4px; padding: 3px 6px; font-size: 12px}
+.mini {width: clamp(51px,5.2vw,100px); height: 26px}
+.topic {color: #b5c4db; font-size: 13px}
+.topic:hover {text-decoration: underline}
+.empty {padding: 50px 12px; text-align: center; color: var(--muted)}
+.empty button {display: block; margin: 14px auto; color: var(--mint)}
+footer {position: fixed; inset: auto 0 0; border-top: 1px solid var(--line); box-shadow: 0 -8px 24px #080b1029}
+.playback {height: 74px; gap: 18px}
+#play {width: 35px; height: 35px; flex: none; background: var(--mint); color: #113231; border-radius: 50%; font-size: 15px; font-family: Arial}
+#clock {font: 600 21px Arial; color: var(--mint); width: 58px}
+.track {flex: 1; min-width: 0; padding-top: 8px}
+.track input {width: 100%; margin: 0; display: block; height: 14px}
+.ticks {display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: 4px}
+.outline {color: #c3d0e3; font-size: 13px}
+#mobileTabs {display: none}
+.lane {display: flex; padding: 16px; border-bottom: 1px solid var(--line); gap: 16px; align-items: center}
+.lane:last-child {border: 0}
+.lane>div:first-child {min-width: 72px; text-align: center}
+.lane strong {display: block; font-size: 18px; color: var(--red)}
+.chips {display: flex; gap: 10px; flex-wrap: wrap}
+.chips button {padding: 8px 12px; background: #202a39; text-align: left; border-radius: 6px}
+.chips small {margin-left: 12px}
+.bar {display: inline-block; margin-left: 10px; height: 6px; background: var(--red); border-radius: 3px}
+dialog {background: var(--panel); color: var(--text); border: 1px solid #344153; border-radius: 14px; padding: 22px; width: min(448px,94vw); max-height: 90dvh}
+dialog::backdrop {background: #04080dc2}
+h2 {font-size: 19px; margin: 0}
+h3 {font-size: 14px; margin: 20px 0 12px; color: #bcc9de}
+p {line-height: 1.8; color: #b7c5d6}
+.event {display: flex; gap: 18px; padding: 11px 0; border-top: 1px solid var(--line)}
+.event time {color: var(--muted)}
+.detail-chart {height: 106px; margin: 16px 0 4px; border-bottom: 1px solid #364151}
+.primary {width: 100%; border-radius: 7px; height: 40px; margin-top: 20px}
+.primary:hover {background: #204744}
+@media(max-width:1240px) {
+  .wrap {padding: 0 14px}
+  .boards {gap: 10px}
+  .trend-col {display: none}
+  .filters {gap: 10px}
+  .switch button {padding: 0 10px}
+  .search {width: 180px}
+  .stat {padding: 0 14px}
+}
+@media(max-width:1050px) {
+  .boards {grid-template-columns: 1fr}
+  .trend-col {display: table-cell}
+  #mobileTabs {display: flex; margin-bottom: 10px}
+  #mobileTabs button {flex: 1}
+  .boards .inactive {display: none}
+  .top {gap: 20px}
+  nav {gap: 16px}
+  .spark {width: 38%; height: 30px}
+  .stat strong {font-size: 26px}
+  .ring {width: 34px}
+  .stat {padding: 0 10px}
+  .ring:after {inset: 4px}
+  .filters {gap: 8px}
+  .search {flex: 1; min-width: 155px}
+}
+@media(max-width:800px) {
+  .top {flex-wrap: wrap; padding-top: 14px; gap: 5px}
+  nav {order: 3; width: 100%; justify-content: space-around; gap: 0}
+  nav button {height: 46px; font-size: 14px}
+  .spark, .ring, .wide, .trend-col {display: none}
+  #metrics {margin: 12px 0; padding: 12px 0}
+  .stat {justify-content: center; padding: 0; text-align: center}
+  .stat span {font-size: 12px}
+  .stat strong {font-size: 21px}
+  .stat small {display: none}
+  .stat.rate small {font-size: 11px; display: inline; margin-left: 1px}
+  .wrap {padding-left: 10px; padding-right: 10px}
+  .filters {margin-bottom: 10px; font-size: 12px}
+  #boards {width: 100%}
+  .switch button {flex: 1; padding: 0 4px}
+  .playback {gap: 10px}
+  .playback .outline {padding: 0 7px}
+  #clock {width: 48px; font-size: 17px}
+  .bar {display: none}
+  .lane {padding: 12px 6px; gap: 6px}
+  .lane>div:first-child {min-width: 52px}
+  .lane strong {font-size: 15px}
+}
+@media(max-width:580px) {
+  .brand {font-size: 16px; gap: 7px}
+  .mark {scale: .88}
+  .top .end {gap: 7px}
+  .date {font-size: 11px}
+  .stat strong {font-size: 18px}
+  #metrics {grid-template-columns: 1fr 1fr 1.22fr 1fr 1fr}
+  .search {min-width: 108px; padding: 0 6px}
+  select {padding: 0 4px}
+  .secondary {display: none}
+  th, td {padding: 0 3px; font-size: 12px}
+  th:first-child, td:first-child {padding-left: 6px}
+  th:last-child, td:last-child {padding-right: 7px}
+  .stock, .money {font-size: 12px}
+  .star {font-size: 18px; margin-right: 2px}
+  .title {padding: 0 10px; height: 46px}
+  .title strong {font-size: 14px}
+  .level {padding: 2px 4px}
+  .ticks span:nth-child(even) {display: none}
+  .playback {height: 64px; gap: 8px}
+  .track {padding-top: 5px}
+  .topic {font-size: 12px}
+  .ranking td, .ranking th {font-size: 11px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap row top">
+    <div class="brand"><span class="mark"><i></i><i></i><i></i></span>市场观察</div>
+    <nav id="nav" aria-label="观察视图"></nav>
+    <div class="row end"><span class="pill">模拟回放</span><span class="date">2026.12.31</span><button id="help" aria-label="统计口径">?</button></div>
+  </div>
+</header>
+<main class="wrap">
+  <section id="metrics" class="card" aria-label="筛选范围统计"></section>
+  <section class="filters" aria-label="筛选范围">
+    <div id="boards" class="switch"></div>
+    <select id="theme" aria-label="题材"><option value="">全部题材</option></select>
+    <label class="row filter-check"><input type="checkbox" checked id="exclude">剔除 ST</label>
+    <label class="search"><input id="query" type="search" placeholder="股票名称或代码" aria-label="搜索股票名称或代码"></label>
+    <button id="clear">重置</button>
+  </section>
+  <div id="content"></div>
+</main>
+<footer>
+  <div class="wrap playback">
+    <button id="play" aria-label="播放回放">▶</button>
+    <div><small class="wide">回放时间</small><div id="clock"></div></div>
+    <div class="track">
+      <input type="range" min="0" max="240" value="220" id="slider" aria-label="回放时间">
+      <div class="ticks"><span>09:30</span><span>10:30</span><span>11:30 / 13:00</span><span>14:00</span><span>15:00</span></div>
+    </div>
+    <button class="outline" id="next">下一事件</button>
+    <button class="outline wide" id="finish">到收盘</button>
+  </div>
+</footer>
+<dialog id="details"></dialog>
+<script>
+const byId = id => document.getElementById(id);
+const tabs = ['封板雷达', '连板梯队', '题材排行', '我的自选'];
+const markets = ['全部', '主板', '创业板', '科创板', '北交所'];
+const examples = [
+  ['华澜智造','603781','机器人',3,[17,212,219]],
+  ['云栖微电','688317','半导体',1,[218]],
+  ['星衡动力','002813','储能',2,[65,110,214]],
+  ['远洲新材','300561','低空经济',1,[213]],
+  ['深蓝智联','000851','算力',1,[196,201,209]],
+  ['东霖电气','600327','智能电网',4,[2,19,28,205,207]],
+  ['启舟科技','920138','机器人',2,[202]],
+  ['瑞和医研','603218','创新药',1,[189]],
+  ['森屿光学','002617','消费电子',1,[118,158,185]],
+  ['云峰数科','300276','算力',1,[180,223]],
+  ['天枢智控','600931','机器人',2,[153,162,171]],
+  ['海越精工','603702','低空经济',1,[152]],
+  ['川禾能源','002954','储能',1,[139]],
+  ['朗拓网络','300893','算力',1,[134,147,167,217,231]],
+  ['衡宇机电','601370','机器人',2,[32,45,69,215]],
+  ['瀚星芯材','688738','半导体',1,[202,211]],
+  ['宏帆电力','600283','智能电网',1,[56,203,226]],
+  ['远望智行','002521','低空经济',2,[22,60,93,197]],
+  ['云杉药业','300357','创新药',1,[109,134,151,183]],
+  ['蓝辰传感','920217','消费电子',1,[62,157]],
+  ['安澜储能','603526','储能',1,[41,103]],
+  ['禾川智算','000673','算力',1,[31,86,235]],
+  ['志远装备','600357','机器人',1,[12,60]],
+  ['南星智芯','688521','半导体',1,[112]],
+  ['睿达电控','002843','智能电网',1,[105]],
+  ['瑞辰科技','000832','消费电子',1,[92]],
+  ['明舟传媒','300783','AI 应用',1,[78]],
+  ['开恒数据','603735','算力',2,[51,52,67]],
+  ['长河航科','600875','低空经济',1,[48]],
+  ['尚智互联','002554','AI 应用',1,[46]],
+  ['霁光电子','300821','半导体',1,[34]],
+  ['华悦科技','600507','机器人',1,[26]],
+  ['卓元电机','002563','机器人',5,[11,17,24]],
+  ['松岚医疗','688280','创新药',1,[15]],
+  ['海晨电器','000651','智能电网',1,[9]],
+  ['锦宇科技','603571','算力',1,[5]],
+  ['北辰精密','920023','消费电子',1,[224]],
+  ['星湾智航','002795','低空经济',1,[233,238]],
+  ['ST森岳','600958','储能',1,[130,153]],
+  ['ST海禾','000315','AI 应用',1,[194]],
+];
+function marketOf(code) {
+  if (code.startsWith('688')) return '科创板';
+  if (code.startsWith('30')) return '创业板';
+  if (code.startsWith('92')) return '北交所';
+  return '主板';
+}
+const stocks = examples.map(([name, code, topic, height, events], index) => {
+  const market = marketOf(code);
+  const st = name.startsWith('ST');
+  const limit = {主板: st ? 5 : 10, 创业板: 20, 科创板: 20, 北交所: 30}[market];
+  return {name, code, topic, height, events, market, limit, st, seed: index + 1};
+});
+const favorites = new Set(['603781','002813','601370','002563']);
+const themes = [...new Set(stocks.map(stock => stock.topic))];
+for (const theme of themes) byId('theme').add(new Option(theme, theme));
+let tab = 0;
+let market = 0;
+let side = 'sealed';
+let timer;
+let minute = 220;
+const sort = {sealed: 'last', open: 'last'};
+const timeOf = value => {
+  const total = 570 + value + (value > 120 ? 90 : 0);
+  return [Math.floor(total / 60), total % 60].map(part => String(part).padStart(2,'0')).join(':');
+};
+function snapshot(stock, time) {
+  const seen = stock.events.filter(event => event <= time);
+  const sealed = seen.length % 2 === 1;
+  const opens = Math.floor(seen.length / 2);
+  const last = seen.at(-1);
+  const change = movement(stock, time);
+  return {...stock, seen, last, opens, change, sealed, level: sealed ? stock.height : 0};
+}
+function movement(stock, time) {
+  const {events, seed, limit} = stock;
+  const count = events.filter(event => event <= time).length;
+  if (count % 2) return limit;
+  const wave = Math.sin(time / 8 + seed) * 0.47 + Math.cos(time * 1.7 + seed) * 0.22;
+  if (!count) return limit * (0.2 + 0.68 * time / events[0]) + wave;
+  const elapsed = time - events[count - 1];
+  const gap = (seed * 7 % 11 + 1) * 0.53;
+  return limit - Math.max(0.1, gap * Math.min(1, (elapsed + 2) / 12) + wave);
+}
+function pool() {
+  const query = byId('query').value.trim().toUpperCase();
+  const topic = byId('theme').value;
+  return stocks.filter(stock => (!market || stock.market === markets[market])
+    && (!byId('exclude').checked || !stock.st)
+    && (!topic || stock.topic === topic)
+    && (stock.name.includes(query) || stock.code.includes(query))
+    && (tab !== 3 || favorites.has(stock.code)));
+}
+function summary(rows) {
+  const sealed = rows.filter(stock => stock.sealed);
+  const open = rows.length - sealed.length;
+  const rate = rows.length ? (100 * sealed.length / rows.length).toFixed(1) : '—';
+  const multiple = sealed.filter(stock => stock.level >= 2).length;
+  return [sealed.length, open, rate, multiple, Math.max(0,...sealed.map(stock => stock.level))];
+}
+function chart(values, color, bars = false) {
+  return `<canvas data-color="${color}" data-bars="${bars}" data-values="${values.join(',')}" aria-hidden="true"></canvas>`;
+}
+function drawCharts() {
+  for (const canvas of document.querySelectorAll('canvas')) {
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    if (!width || !height) continue;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = width * ratio;
+    canvas.height = height * ratio;
+    const context = canvas.getContext('2d');
+    context.scale(ratio, ratio);
+    const values = canvas.dataset.values.split(',').map(Number);
+    const color = canvas.dataset.color;
+    const maximum = Math.max(...values, 1);
+    const bottom = height - 2;
+    if (canvas.dataset.bars === 'true') {
+      const step = width / values.length;
+      context.fillStyle = color;
+      values.forEach((value, index) => {
+        context.globalAlpha = 0.28 + 0.72 * (index + 1) / values.length;
+        context.fillRect(index * step, bottom, step * 0.66, -(bottom - 2) * value / maximum);
+      });
+      continue;
+    }
+    const minimum = Math.min(...values);
+    const span = maximum - minimum || 1;
+    const step = width / Math.max(1, values.length - 1);
+    context.strokeStyle = color;
+    context.lineWidth = 1.6;
+    context.lineJoin = 'round';
+    context.beginPath();
+    values.forEach((value, index) => context.lineTo(index * step, bottom - (value - minimum) * (bottom - 2) / span));
+    context.stroke();
+    context.lineTo(width, height);
+    context.lineTo(0, height);
+    const fill = context.createLinearGradient(0, 0, 0, height);
+    fill.addColorStop(0, color + '42');
+    fill.addColorStop(1, color + '00');
+    context.fillStyle = fill;
+    context.fill();
+  }
+}
+function metrics(scope, rows) {
+  const history = Array.from({length: 21}, (_, index) => {
+    const time = Math.round(minute * index / 20);
+    return summary(scope.filter(stock => stock.events[0] <= time).map(stock => snapshot(stock, time)));
+  });
+  const names = ['涨停家数', '炸板家数', '封板率', '连板家数', '最高连板'];
+  const colors = ['#ff727e', '#45d6a1', '#81aeff', '#b49aff', '#ffc373'];
+  const units = ['家','家','%','家','板'];
+  return summary(rows).map((value, index) => {
+    const series = history.map(point => point[index]);
+    const visual = index === 2
+      ? `<div class="ring" style="--value:${Number(value) || 0}%"></div>`
+      : `<div class="spark">${chart(series, colors[index], index >= 3)}</div>`;
+    return `<div class="stat ${index === 2 ? 'rate' : ''}" style="--color:${colors[index]}">
+      <div><span>${names[index]}</span><strong>${value}<small>${value === '—' ? '' : units[index]}</small></strong></div>${visual}</div>`;
+  }).join('');
+}
+function controls(items, current, attribute) {
+  return items.map((label, index) => `<button data-${attribute}="${index}" class="${current === index ? 'active' : ''}">${label}</button>`).join('');
+}
+function trend(stock, size) {
+  const start = size === 'mini' ? Math.max(0, minute - 55) : 0;
+  const values = Array.from({length: minute - start + 1}, (_, index) => movement(stock, index + start).toFixed(2));
+  return `<div class="${size}">${chart(values, stock.sealed ? '#ff727e' : '#45d6a1')}</div>`;
+}
+function star(stock) {
+  const saved = favorites.has(stock.code);
+  return `<button class="star ${saved ? 'on' : ''}" aria-label="${saved ? '移出' : '加入'}自选 ${stock.name}" data-star="${stock.code}">${saved ? '★' : '☆'}</button>`;
+}
+function pct(value) {
+  return `<span class="money ${value >= 0 ? 'up' : 'down'}">${value >= 0 ? '+' : ''}${value.toFixed(2)}%</span>`;
+}
+function empty() {
+  return `<div class="empty">${tab === 3 && !favorites.size ? '点击股票旁的星标加入自选' : '当前范围暂无触板记录'}<button data-reset>查看全部触板股</button></div>`;
+}
+function panel(rows, key) {
+  const sealed = key === 'sealed';
+  const subset = rows.filter(stock => stock.sealed === sealed);
+  const order = sort[key];
+  subset.sort((left, right) => right[order] - left[order] || right.last - left.last);
+  const choices = sealed ? [['last','最新封板'],['level','连板优先']] : [['last','最新开板'],['opens','开板最多']];
+  const sortButtons = choices.map(([field, label]) => `<button class="${order === field ? 'selected' : ''}" data-panel="${key}" data-order="${field}">${label}</button>`).join('<span class="divider"></span>');
+  const body = subset.map(stock => {
+    const level = stock.level > 1 ? `<span class="level">${stock.level}连板</span>` : '<span class="soft">首板</span>';
+    return `<tr data-stock="${stock.code}">
+      <td>${star(stock)}<button class="stock">${stock.name}<small>${stock.code}</small></button></td>
+      <td>${timeOf(stock.last)}</td>
+      ${sealed ? `<td>${level}</td>` : ''}
+      <td class="${stock.opens ? '' : 'soft'}">${stock.opens} 次</td>
+      <td class="trend-col">${trend(stock, 'mini')}</td>
+      <td>${pct(stock.change)}</td>
+      <td class="secondary"><button class="topic" data-topic="${stock.topic}">${stock.topic}</button></td>
+    </tr>`;
+  }).join('');
+  const table = `<table><thead><tr><th>股票名称</th><th>${sealed ? '末封' : '开板'}时间${order === 'last' ? ' ↓' : ''}</th>
+    ${sealed ? '<th>连板</th>' : ''}<th>开板次数</th><th class="trend-col">近 55 分钟</th><th>涨跌幅</th><th class="secondary">题材</th>
+    </tr></thead><tbody>${body}</tbody></table>`;
+  return `<section class="card ${key === side ? '' : 'inactive'}" style="--accent:var(--${sealed ? 'red' : 'green'})">
+    <div class="title"><strong>${sealed ? '涨停股' : '炸板股'}</strong><span class="count">${subset.length}</span>
+    <span class="end"></span>${sortButtons}</div>${subset.length ? table : empty()}</section>`;
+}
+function ladder(rows) {
+  const levels = [...new Set(rows.map(stock => stock.level))].filter(Boolean).sort((left,right) => right - left);
+  return levels.map(level => {
+    const group = rows.filter(stock => stock.level === level);
+    const chips = group.map(stock => `<button data-stock="${stock.code}">${stock.name}<small>${timeOf(stock.last)}</small><br><small style="margin:0">${stock.topic} · ${stock.opens ? '回封' : '首次封板'}</small></button>`).join('');
+    return `<div class="lane"><div><strong>${level > 1 ? level + ' 连板' : '首板'}</strong><small>${group.length} 家</small></div><div class="chips">${chips}</div></div>`;
+  }).join('') || empty();
+}
+function ranking(rows) {
+  const groups = themes.map(topic => {
+    const members = rows.filter(stock => stock.topic === topic);
+    const [sealed, open, rate, multiple, height] = summary(members);
+    return {topic, sealed, open, rate, multiple, height};
+  }).filter(group => group.sealed + group.open).sort((left, right) => right.sealed - left.sealed || right.height - left.height);
+  if (!groups.length) return empty();
+  const body = groups.map(group => `<tr><td><button data-topic="${group.topic}">${group.topic} ›</button></td>
+    <td class="up">${group.sealed}<span class="bar" style="width:${110 * group.sealed / (groups[0].sealed || 1)}px"></span></td>
+    <td class="down">${group.open}</td><td>${group.rate}%</td><td>${group.multiple}</td><td class="gold">${group.height} 板</td></tr>`).join('');
+  return `<table class="ranking"><thead><tr><th>题材</th><th>涨停 ↓</th><th>炸板</th><th>封板率</th><th>连板</th><th>最高</th></tr></thead><tbody>${body}</tbody></table>`;
+}
+function render() {
+  const scope = pool();
+  const rows = scope.filter(stock => stock.events[0] <= minute).map(stock => snapshot(stock, minute));
+  byId('nav').innerHTML = controls(tabs, tab, 'tab');
+  byId('boards').innerHTML = controls(markets, market, 'market');
+  byId('clock').textContent = timeOf(minute);
+  byId('slider').value = minute;
+  byId('slider').setAttribute('aria-valuetext', timeOf(minute));
+  byId('metrics').innerHTML = metrics(scope, rows);
+  const content = byId('content');
+  if (tab === 1 || tab === 2) {
+    content.innerHTML = `<section class="card">${tab === 1 ? ladder(rows) : ranking(rows)}</section>`;
+  } else {
+    const sealed = rows.filter(stock => stock.sealed).length;
+    content.innerHTML = `<div id="mobileTabs" class="switch">${controls(['涨停股 '+sealed, '炸板股 '+(rows.length - sealed)], side === 'sealed' ? 0 : 1, 'side')}</div>
+      <div class="boards">${panel(rows, 'sealed')}${panel(rows,'open')}</div>`;
+  }
+  byId('next').textContent = minute === 240 ? '回到开盘' : '下一事件';
+  drawCharts();
+}
+function stop() {
+  clearInterval(timer);
+  timer = null;
+  byId('play').textContent = '▶';
+  byId('play').setAttribute('aria-label','播放回放');
+}
+function seek(time) {
+  minute = time;
+  if (minute === 240) stop();
+  render();
+}
+byId('play').onclick = () => {
+  if (timer) return stop();
+  if (minute === 240) seek(0);
+  byId('play').textContent = 'Ⅱ';
+  byId('play').setAttribute('aria-label','暂停回放');
+  timer = setInterval(() => seek(minute + 1), 650);
+};
+byId('slider').oninput = event => {
+  stop();
+  seek(Number(event.target.value));
+};
+byId('finish').onclick = () => seek(240);
+byId('next').onclick = () => {
+  stop();
+  const future = pool().flatMap(stock => stock.events).filter(event => event > minute);
+  seek(minute === 240 ? 0 : Math.min(240,...future));
+};
+const dialog = byId('details');
+function show(title, body) {
+  stop();
+  dialog.innerHTML = `<div class="row"><h2>${title}</h2><button class="end close" aria-label="关闭">×</button></div>${body}`;
+  dialog.showModal();
+  drawCharts();
+}
+byId('help').onclick = () => show('统计口径', `
+  <p>本页用虚构股票与模拟行情演示同一交易日。名称与代码为示例组合，自选仅在本页打开期间有效。</p>
+  <h3>截至回放时间</h3><p>统计跟随板块、题材、搜索和 ST 筛选。自选页只统计已加星且曾封板的股票。每只股票只计一个示例题材。</p>
+  <p>涨停股指当前封住的股票。炸板股指曾封板、当前已打开的股票。回封后移回涨停榜，累计开板次数保留。</p>
+  <p>封板率 = 当前封板家数 ÷ 曾封板家数。连板按截至昨日连续收盘涨停天数加今日暂封计算，收盘前为暂定值。</p>
+  <h3>回放</h3><p>下方时间轴跳过午休，每步一分钟。「下一事件」跳到筛选范围内下一次封板、开板或回封。小图展示各指标自身的变化趋势。</p>`);
+function details(code) {
+  const stock = snapshot(stocks.find(item => item.code === code), minute);
+  const events = stock.seen.map((time, index) => {
+    const label = index === 0 ? '首次封板' : index % 2 ? '开板' : '回封';
+    const elapsed = index ? time - stock.seen[index - 1] : 0;
+    const duration = index % 2 ? '持续封板' : '开板后';
+    return `<div class="event"><time>${timeOf(time)}</time><span class="${index % 2 ? 'down' : 'up'}">${label}</span>
+      <small class="end">${index ? duration + ' ' + elapsed + ' 分钟' : ''}</small></div>`;
+  }).join('');
+  show(stock.name + ' · ' + stock.code, `<p>${stock.market}　${stock.topic}　${pct(stock.change)}</p>
+    ${trend(stock, 'detail-chart')}<div class="row"><small>09:30</small><small class="end">${timeOf(minute)}</small></div>
+    <h3>封板记录 · 累计开板 ${stock.opens} 次</h3>${events}
+    <button class="primary" data-star="${code}">${favorites.has(code) ? '移出自选' : '加入自选'}</button>`);
+}
+function reset() {
+  market = 0;
+  byId('query').value = '';
+  byId('exclude').checked = true;
+  byId('theme').value = '';
+}
+for (const id of ['theme','exclude','query']) byId(id).oninput = render;
+document.addEventListener('click', event => {
+  const target = event.target.closest('button, [data-stock]');
+  if (!target) return;
+  const data = target.dataset;
+  if (target.matches('.close')) return dialog.close();
+  if (data.star) {
+    if (favorites.has(data.star)) favorites.delete(data.star);
+    else favorites.add(data.star);
+    if (dialog.open) dialog.close();
+  } else if (data.topic) {
+    byId('theme').value = data.topic;
+    if (tab === 2) tab = 0;
+    side = 'sealed';
+  } else if (data.tab) tab = Number(data.tab);
+  else if (data.market) market = Number(data.market);
+  else if (data.side) side = data.side === '0' ? 'sealed' : 'open';
+  else if (data.order) sort[data.panel] = data.order;
+  else if (target.id === 'clear') reset();
+  else if (Object.hasOwn(data, 'reset')) {
+    reset();
+    tab = 0;
+    side = 'sealed';
+    if (minute < 5) minute = 5;
+  } else {
+    const stock = target.closest('[data-stock]');
+    if (stock) details(stock.dataset.stock);
+    return;
+  }
+  render();
+});
+window.addEventListener('resize', drawCharts);
+render();
+</script>
+</body>
+</html>

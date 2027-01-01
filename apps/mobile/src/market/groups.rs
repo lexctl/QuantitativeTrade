@@ -7,6 +7,7 @@ const PATH: &str = "/watchlist/groups";
 
 #[derive(Clone, Copy)]
 pub(super) struct Groups {
+    pub(super) available: Signal<bool>,
     members: Signal<BTreeMap<String, Vec<String>>>,
     active: Signal<Option<String>>,
     target: Signal<Option<String>>,
@@ -17,6 +18,7 @@ pub(super) struct Groups {
 impl Groups {
     pub(super) fn new() -> Self {
         Self {
+            available: signal(false),
             members: signal(BTreeMap::new()),
             active: signal(None),
             target: signal(None),
@@ -26,6 +28,9 @@ impl Groups {
         }
     }
     fn receive(self, book: Book, state: State) {
+        self.available.set(true);
+        self.picks
+            .update(|picks| picks.retain(|symbol| book.symbols.contains(symbol)));
         for selection in [self.active, self.target] {
             if selection
                 .get_untracked()
@@ -70,6 +75,19 @@ pub(super) async fn load(session: Session, state: State) -> Result<Vec<String>, 
     }
 }
 
+pub(super) fn change(session: Session, state: State, symbol: String, add: bool) {
+    let symbols = vec![symbol];
+    let edit = if add {
+        Edit::Add {
+            symbols,
+            group: None,
+        }
+    } else {
+        Edit::Unwatch { symbols }
+    };
+    submit(session, state, edit, state.groups.picks);
+}
+
 fn submit(session: Session, state: State, edit: Edit, picks: Picks) {
     let groups = state.groups;
     let task = state.watch_task;
@@ -92,14 +110,19 @@ fn submit(session: Session, state: State, edit: Edit, picks: Picks) {
             }
             Edit::Delete { .. } => "分组已删除，股票保留在自选中".into(),
             Edit::Remove { .. } => "已移出分组".into(),
+            Edit::Unwatch { .. } => "已从自选和所有分组中删除".into(),
         };
         groups.receive(book, state);
         picks.set(Vec::new());
         if changed {
             let symbols = state.watch_symbols.get_untracked();
-            state.watch.set(match server.quotes(&symbols).await {
-                Ok(quotes) => Part::Ready(quotes),
-                Err(error) => Part::Failed(error),
+            state.watch.set(if symbols.is_empty() {
+                Part::Ready(Vec::new())
+            } else {
+                match server.quotes(&symbols).await {
+                    Ok(quotes) => Part::Ready(quotes),
+                    Err(error) => Part::Failed(error),
+                }
             });
         }
         Ok(message)
@@ -133,7 +156,7 @@ pub(crate) fn selector(state: State, target: bool) -> impl IntoElement {
                     .rounded(px(8.0))
                     .bg(move || {
                         if selected.get() == key.get() {
-                            MINT_DIM
+                            SELECTED
                         } else {
                             RAISED
                         }
@@ -174,7 +197,7 @@ pub(crate) fn check(picks: Picks, symbol: String) -> impl IntoElement {
                     "☐"
                 }
             })
-            .text_color(MINT)
+            .text_color(NAVY)
             .text_size(px(21.0)),
         )
 }
@@ -248,11 +271,49 @@ pub(crate) fn batch(
                                         }
                                     })
                                 },
-                            )),
+                            ))
+                            .child(when(move || manage, move || delete_action(session, state))),
                     )
             },
         ))
         .child(when(move || !manage, move || notice(task)))
+}
+
+fn delete_action(session: Session, state: State) -> impl IntoElement {
+    let picks = state.groups.picks;
+    let pending = signal(Vec::<String>::new());
+    let busy = state.watch_task.busy;
+    when(
+        move || !pending.with(Vec::is_empty) && pending.get() == picks.get(),
+        move || {
+            view()
+                .gap_1()
+                .child(muted(move || {
+                    format!("从全部自选和所有分组删除这 {} 只？", pending.with(Vec::len))
+                }))
+                .child(
+                    view()
+                        .flex_row()
+                        .child(secondary("取消", busy, move || pending.set(Vec::new())))
+                        .child(link_button(
+                            "确认删除",
+                            AMBER,
+                            "confirm-unwatch",
+                            busy,
+                            move || {
+                                let symbols = pending.get_untracked();
+                                pending.set(Vec::new());
+                                submit(session, state, Edit::Unwatch { symbols }, picks);
+                            },
+                        )),
+                )
+        },
+    )
+    .otherwise(move || {
+        link_button("删除自选", AMBER, "unwatch", busy, move || {
+            pending.set(picks.get_untracked());
+        })
+    })
 }
 
 pub(super) fn panel(session: Session, state: State) -> impl IntoElement {
@@ -266,8 +327,8 @@ pub(super) fn panel(session: Session, state: State) -> impl IntoElement {
                 .items_center()
                 .child(view().flex_1().child(selector(state, false)))
                 .child(link_button(
-                    "分组管理",
-                    MINT,
+                    "自选管理",
+                    NAVY,
                     "manage-groups",
                     busy,
                     move || {
@@ -350,22 +411,46 @@ pub(super) fn panel(session: Session, state: State) -> impl IntoElement {
                             session,
                             state,
                             groups.picks,
-                            move || {
-                                visible(state)
-                                    .into_iter()
-                                    .map(|quote| quote.symbol)
-                                    .collect()
-                            },
+                            move || visible_symbols(state),
                             true,
+                        ))
+                        .child(each(
+                            move || {
+                                let quotes = visible(state);
+                                visible_symbols(state)
+                                    .into_iter()
+                                    .filter(|symbol| {
+                                        !quotes.iter().any(|quote| quote.symbol == *symbol)
+                                    })
+                                    .collect::<Vec<_>>()
+                            },
+                            |symbol| symbol.clone(),
+                            move |symbol, _| {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .child(check(groups.picks, symbol.get_untracked()))
+                                    .child(muted(format!("{} · 暂无行情", symbol.get_untracked())))
+                            },
                         )),
                 )
             },
         ))
         .child(when(
-            move || groups.active.get().is_some() && visible(state).is_empty(),
+            move || groups.active.get().is_some() && visible_symbols(state).is_empty(),
             || muted("本组暂无行情，可从全部自选或选股结果勾选加入。"),
         ))
 }
+fn visible_symbols(state: State) -> Vec<String> {
+    state.watch_symbols.with(|symbols| {
+        symbols
+            .iter()
+            .filter(|symbol| state.groups.includes(symbol))
+            .cloned()
+            .collect()
+    })
+}
+
 fn visible(state: State) -> Vec<Quote> {
     state.watch.with(|part| match part {
         Part::Ready(list) => list
@@ -378,8 +463,21 @@ fn visible(state: State) -> Vec<Quote> {
 }
 
 pub(super) fn list(session: Session, state: State) -> impl IntoElement {
-    card(each(
-        move || visible(state),
+    let sort = crate::sorting::Sort::new();
+    let rows = move || sort.apply(visible(state), |order, left, right| match order.column {
+        0 => order.cmp(&left.name, &right.name),
+        1 => order.cmp(&left.symbol, &right.symbol),
+        2 => order.cmp(&left.price, &right.price),
+        _ => order.cmp(&left.change_pct, &right.change_pct),
+    });
+    let header = view().flex_row().gap_2().items_center()
+        .child(sort.heading(0, "名称", false))
+        .child(sort.heading(1, "代码", false))
+        .child(view().flex_1())
+        .child(view().w(px(80.0)).items_end().child(sort.heading(2, "现价", true)))
+        .child(view().w(px(80.0)).items_end().child(sort.heading(3, "涨跌幅", true)));
+    card(view().child(header).child(each(
+        rows,
         |quote: &Quote| quote.symbol.clone(),
         move |quote, index| {
             view().child(when(move || index.get() > 0, divider)).child(
@@ -393,5 +491,5 @@ pub(super) fn list(session: Session, state: State) -> impl IntoElement {
                     .child(view().flex_1().child(watch_row(session, state, quote))),
             )
         },
-    ))
+    )))
 }

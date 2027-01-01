@@ -35,6 +35,8 @@ pub struct SignalReview {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radar: Option<String>,
     pub date: NaiveDate,
     pub stocks: Breadth,
     pub etfs: Breadth,
@@ -98,6 +100,7 @@ impl Snapshot {
                 .map(|row| (row.price / item.price - 1.0) * 100.0);
         }
         Self {
+            radar: None,
             date,
             stocks,
             etfs,

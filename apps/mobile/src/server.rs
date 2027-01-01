@@ -109,6 +109,8 @@ pub struct Instrument {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Quote {
     #[serde(default)]
+    pub limit_state: quant_core::scan::LimitState,
+    #[serde(default)]
     pub bids: [Option<(f64, i64)>; 5],
     #[serde(default)]
     pub asks: [Option<(f64, i64)>; 5],
@@ -456,9 +458,9 @@ impl Server {
     }
 
     /// The rows `screen` matches; `None` while nothing has been synced yet.
-    pub async fn screen(&self, screen: &Screen) -> Result<Option<ScreenReply>, String> {
+    pub async fn screen(&self, screen: &Screen, query: &str) -> Result<Option<ScreenReply>, String> {
         let request = HttpRequest::post(
-            format!("{}/screener/query", self.base),
+            format!("{}/screener/query{query}", self.base),
             json!(screen).to_string(),
         )
         .header("Content-Type", "application/json");
@@ -531,7 +533,7 @@ fn explain(response: &HttpResponse) -> String {
 
 const UNREADABLE: &str = "服务器返回的内容无法识别";
 
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => char::from(byte).to_string(),

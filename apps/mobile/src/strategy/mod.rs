@@ -5,9 +5,9 @@ mod result;
 
 use std::time::Duration;
 
-use hc_ui::{
-    AMBER, INK, LINE, MINT, MINT_DIM, MUTED, RAISED, card, field, heading, icon, muted, paint,
-    primary, secondary, title,
+use crate::theme::{
+    AMBER, INK, LINE, NAVY, SELECTED, MUTED, RAISED, card, field, heading, icon, muted, paint,
+    self, primary, secondary,
 };
 use nsh_base::{button, input};
 use nsh_core::prelude::*;
@@ -172,12 +172,13 @@ pub fn page(session: Session, state: State) -> impl IntoElement {
             .scroll
             .scroll_to(point(Points(0.0), Points(0.0)), false);
     });
-    scroll()
+    let idle = signal(false);
+    let content = scroll()
         .flex_1()
         .element_ref(&state.scroll)
         .child(when(
             move || state.screen.get() == Screen::Saved,
-            move || saved_screen(session, state),
+            move || view().px_4().py_3().child(saved_card(session, state)),
         ))
         .child(when(
             move || state.screen.get() == Screen::New,
@@ -189,8 +190,32 @@ pub fn page(session: Session, state: State) -> impl IntoElement {
         ))
         .child(when(
             move || state.screen.get() == Screen::Result,
-            move || result::screen(state),
+            move || result::screen(state, session.wide),
+        ));
+    view()
+        .flex_1()
+        .child(when(
+            move || state.screen.get() == Screen::Saved,
+            move || {
+                theme::header(
+                    "我的策略",
+                    theme::header_primary("新建策略", idle, move || start_new(session, state, None)),
+                )
+            },
         ))
+        .child(when(
+            move || state.screen.get() == Screen::New,
+            move || theme::header("新建策略", back_button(state, "我的策略")),
+        ))
+        .child(when(
+            move || state.screen.get() == Screen::Strategy,
+            move || strategy_header(state),
+        ))
+        .child(when(
+            move || state.screen.get() == Screen::Result,
+            move || theme::header("回测结果", back_button(state, "策略")),
+        ))
+        .child(content)
 }
 
 // --- Nodes shared with `result` ---
@@ -213,7 +238,7 @@ fn tag(label: impl IntoReactive<SharedString>, color: Rgba, fill: Rgba) -> impl 
 /// Working messages end with an ellipsis; a save that went through is good news.
 fn tone(text: &str) -> Rgba {
     if text.ends_with('…') || text.starts_with("已保存") {
-        MINT
+        NAVY
     } else if text == "没有找到" {
         MUTED
     } else {
@@ -241,13 +266,13 @@ fn working_box(msg: Signal<String>) -> impl IntoElement {
         .p_3()
         .gap_1()
         .rounded(px(10.0))
-        .bg(MINT.alpha(0.10))
+        .bg(NAVY.alpha(0.10))
         .child(
             text(move || SharedString::from(msg.get()))
                 .text_size(px(14.0))
                 .line_height(px(21.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(MINT),
+                .text_color(NAVY),
         )
         .child(muted("可以先切换别的页，回来就能看到结果。"))
 }
@@ -270,7 +295,7 @@ fn link_button(
             text(label)
                 .text_size(px(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(MINT),
+                .text_color(NAVY),
         )
 }
 
@@ -290,41 +315,14 @@ fn back_button(state: State, label: &'static str) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(2.0))
-        .h(px(44.0))
-        .pr_3()
+        .h(px(30.0))
+        .px_2()
         .on_press(move || go_back(state))
-        .child(icon::icon(icon::BACK, 20.0, paint(MINT)))
-        .child(text(label).text_size(px(15.0)).text_color(MINT))
-}
-
-/// The way back with the name of where it goes, then the title.
-fn header(
-    state: State,
-    back: &'static str,
-    title: impl IntoReactive<SharedString>,
-) -> impl IntoElement {
-    view().gap_2().child(back_button(state, back)).child(
-        text(title)
-            .text_size(px(26.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(INK)
-            .truncate(),
-    )
+        .child(icon::icon(icon::BACK, 18.0, paint(theme::CARD)))
+        .child(text(label).text_size(px(13.0)).text_color(theme::CARD))
 }
 
 // --- 我的策略: the saved list ---
-
-fn saved_screen(session: Session, state: State) -> impl IntoElement {
-    let idle = signal(false);
-    view()
-        .p_5()
-        .gap_4()
-        .child(title("我的策略"))
-        .child(primary("新建策略", idle, move || {
-            start_new(session, state, None)
-        }))
-        .child(saved_card(session, state))
-}
 
 fn saved_card(session: Session, state: State) -> impl IntoElement {
     let idle = signal(false);
@@ -386,10 +384,43 @@ fn empty_saved() -> impl IntoElement {
         .child(muted("让 AI 写一个，或者从模板开始"))
 }
 
+fn strategy_row_press(
+    session: Session,
+    pending: Signal<u64>,
+    instrument: impl Fn() -> Instrument,
+    select: impl Fn() + Copy + 'static,
+) -> impl Fn(&PressEvent) {
+    move |event| {
+        let ticket = pending.get_untracked() + 1;
+        pending.set(ticket);
+        if event.clicks == 2 {
+            crate::market::open(session, session.market, instrument());
+        } else if event.clicks == 0 {
+            select();
+        } else {
+            spawn(async move {
+                timer(Duration::from_millis(500)).await;
+                if pending.get_untracked() == ticket {
+                    select();
+                }
+            });
+        }
+    }
+}
+
 fn saved_rows(session: Session, state: State) -> impl IntoElement {
+    let pending = signal(0);
     let confirming = signal(None::<i64>);
-    each(
-        move || state.saved.with(|saved| saved.clone().unwrap_or_default()),
+    let sort = crate::sorting::Sort::new();
+    view().child(sort.headings(&[("策略名称", false), ("股票代码", false), ("版本", true)])).child(each(
+        move || {
+            let saved = state.saved.with(|saved| saved.clone().unwrap_or_default());
+            sort.apply(saved, |order, left, right| match order.column {
+                0 => order.cmp(&left.spec.name, &right.spec.name),
+                1 => order.cmp(&left.spec.symbol, &right.spec.symbol),
+                _ => order.cmp(&left.version, &right.version),
+            })
+        },
         |item: &Saved| item.id,
         move |item, index| {
             let saved = item.get();
@@ -397,14 +428,23 @@ fn saved_rows(session: Session, state: State) -> impl IntoElement {
             let chosen = saved.spec.name.clone();
             let id = format!("saved-{}", saved.id);
             let strategy_id = saved.id;
-            let open = button()
+            let open = view()
+                .role(AccessibilityRole::Button)
                 .test_id(&id)
                 .flex_1()
                 .flex_row()
                 .items_center()
                 .gap_3()
                 .py(px(12.0))
-                .on_press(move || open_saved(state, item.get()))
+                .on_press(strategy_row_press(
+                    session,
+                    pending,
+                    move || {
+                        let symbol = item.with_untracked(|saved| saved.spec.symbol.clone());
+                        Instrument { name: symbol.clone(), symbol }
+                    },
+                    move || open_saved(state, item.get_untracked()),
+                ))
                 .child(
                     view()
                         .flex_1()
@@ -427,8 +467,11 @@ fn saved_rows(session: Session, state: State) -> impl IntoElement {
             let remove = button()
                 .test_id(&format!("delete-{strategy_id}"))
                 .p_2()
-                .child(text("删除").text_color(hc_ui::RISE))
-                .on_press(move || confirming.set(Some(strategy_id)));
+                .child(text("删除").text_color(crate::theme::RISE))
+                .on_press(move || {
+                    pending.update(|ticket| *ticket += 1);
+                    confirming.set(Some(strategy_id));
+                });
             view()
                 .when(index.get() > 0, |row| {
                     row.border_t(px(1.0)).border_color(LINE)
@@ -481,22 +524,22 @@ fn saved_rows(session: Session, state: State) -> impl IntoElement {
                     },
                 ))
         },
-    )
+    ))
 }
 
 // --- 新建策略: security, idea and templates ---
 
 fn new_screen(session: Session, state: State) -> impl IntoElement {
     view()
-        .p_5()
-        .gap_4()
-        .child(header(state, "我的策略", "新建策略"))
-        .child(security_card(session, state))
-        .child(when(
-            move || has_model(session),
-            move || ai_card(session, state),
+        .px_4()
+        .py_3()
+        .gap_3()
+        .child(crate::home::columns(
+            session.wide,
+            security_card(session, state),
+            when(move || has_model(session), move || ai_card(session, state))
+                .otherwise(no_model_card),
         ))
-        .child(when(move || !has_model(session), no_model_card))
         .child(when(
             move || state.pick.with(Option::is_some),
             move || templates_card(state),
@@ -520,6 +563,8 @@ fn security_card(session: Session, state: State) -> impl IntoElement {
 }
 
 fn search_part(session: Session, state: State) -> impl IntoElement {
+    let sort = crate::sorting::Sort::new();
+    let pending = signal(0);
     view()
         .gap_3()
         .child(
@@ -543,15 +588,22 @@ fn search_part(session: Session, state: State) -> impl IntoElement {
                 }))),
         )
         .child(note(state.search_msg, tone))
+        .child(when(
+            move || state.found.with(|rows| !rows.is_empty()),
+            move || sort.headings(&[("代码", false), ("名称", false)]),
+        ))
         .child(each(
-            move || state.found.get(),
+            move || sort.apply(state.found.get(), |order, left, right| match order.column {
+                0 => order.cmp(&left.symbol, &right.symbol),
+                _ => order.cmp(&left.name, &right.name),
+            }),
             |item: &Instrument| item.symbol.clone(),
             move |item, index| {
                 let instrument = item.get();
                 let name = instrument.name.clone();
-                let chosen = instrument.clone();
                 let id = format!("result-{}", instrument.symbol);
-                button()
+                view()
+                    .role(AccessibilityRole::Button)
                     .test_id(&id)
                     .flex_row()
                     .items_center()
@@ -560,7 +612,12 @@ fn search_part(session: Session, state: State) -> impl IntoElement {
                     .when(index.get() > 0, |row| {
                         row.border_t(px(1.0)).border_color(LINE)
                     })
-                    .on_press(move || choose(session, state, chosen.clone()))
+                    .on_press(strategy_row_press(
+                        session,
+                        pending,
+                        move || item.get_untracked(),
+                        move || choose(session, state, item.get_untracked()),
+                    ))
                     .child(
                         view()
                             .flex_1()
@@ -758,63 +815,44 @@ fn templates_card(state: State) -> impl IntoElement {
 
 // --- The strategy: rules, parameters, a change and the cash ---
 
-fn strategy_screen(session: Session, state: State) -> impl IntoElement {
+fn strategy_header(state: State) -> impl IntoElement {
     let back = if state.from.get_untracked() == Screen::Saved {
         "我的策略"
     } else {
         "新建策略"
     };
+    let name = move || {
+        state.current.with(|current| {
+            current.as_ref().map(|item| item.spec.name.clone()).unwrap_or_default()
+        })
+    };
+    let actions = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(when(
+            move || is_unsaved(state),
+            || tag("未保存", INK, theme::GOLD),
+        ).otherwise(move || {
+            tag(
+                move || state.current.with(|current| {
+                    current.as_ref().and_then(|item| item.version)
+                        .map(|version| format!("第 {version} 版"))
+                        .unwrap_or_default()
+                }),
+                NAVY,
+                SELECTED,
+            )
+        }))
+        .child(back_button(state, back));
+    theme::header(name, actions)
+}
+
+fn strategy_screen(session: Session, state: State) -> impl IntoElement {
     view()
-        .p_5()
-        .gap_4()
-        .child(
-            view().gap_2().child(back_button(state, back)).child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        text(move || {
-                            SharedString::from(state.current.with(|current| {
-                                current
-                                    .as_ref()
-                                    .map(|c| c.spec.name.clone())
-                                    .unwrap_or_default()
-                            }))
-                        })
-                        .text_size(px(26.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(INK)
-                        .flex_1()
-                        .truncate(),
-                    )
-                    .child(when(
-                        move || is_unsaved(state),
-                        move || tag("未保存", AMBER, AMBER.alpha(0.16)),
-                    ))
-                    .child(when(
-                        move || !is_unsaved(state),
-                        move || {
-                            tag(
-                                move || {
-                                    SharedString::from(
-                                        match state
-                                            .current
-                                            .with(|c| c.as_ref().and_then(|c| c.version))
-                                        {
-                                            Some(version) => format!("第 {version} 版"),
-                                            None => String::new(),
-                                        },
-                                    )
-                                },
-                                MINT,
-                                MINT_DIM,
-                            )
-                        },
-                    )),
-            ),
-        )
+        .px_4()
+        .py_3()
+        .gap_3()
         .child(when(
             move || state.asking.get(),
             move || confirm_leave(state),
@@ -894,10 +932,17 @@ fn strategy_body(session: Session, state: State) -> impl IntoElement {
                 })
             },
         ))
-        .child(rules_card(state))
-        .child(params_card(state))
-        .child(revise_card(session, state))
-        .child(actions_card(session, state))
+        .child(crate::home::columns(
+            session.wide,
+            view()
+                .gap_4()
+                .child(rules_card(state))
+                .child(params_card(state)),
+            view()
+                .gap_4()
+                .child(revise_card(session, state))
+                .child(actions_card(session, state)),
+        ))
 }
 
 fn rules_card(state: State) -> impl IntoElement {

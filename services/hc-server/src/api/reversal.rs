@@ -240,6 +240,9 @@ fn opening_requires_the_first_minute_and_is_frozen() {
         pe: None,
         pb: None,
         market_cap: None,
+        limit_up: None,
+        limit_down: None,
+        volume_ratio: None,
         bids: [None; 5],
         asks: [None; 5],
     };

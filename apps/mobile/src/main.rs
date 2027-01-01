@@ -12,7 +12,7 @@ fn main() -> impl std::process::Termination {
         platform::AppOptions {
             title: "QuantitativeTrade".to_owned(),
             app_id: "com.hcapp.mobile".to_owned(),
-            size: (393, 852),
+            size: (1200, 760),
             appearance: platform::Appearance::Dark,
             ..Default::default()
         },

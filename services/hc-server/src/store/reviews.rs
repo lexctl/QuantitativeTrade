@@ -62,7 +62,35 @@ impl Store {
                 .collect::<Result<Vec<_>>>()?;
             (date, rows, watch, signals)
         };
-        Ok(Some(Snapshot::new(date, &rows, &watch, signals)))
+        let mut snapshot = Snapshot::new(date, &rows, &watch, signals);
+        if let Some(frame) = self.radar(Some(date), None)?.frame
+            && frame.time >= chrono::NaiveTime::from_hms_opt(15, 0, 0).unwrap()
+        {
+            let stats = quant_core::radar::Stats::count(&frame.stocks);
+            let topics = quant_core::radar::ranking(&frame.stocks).into_iter()
+                .filter(|(_, group)| group.sealed > 0)
+                .take(5)
+                .map(|(name, group)| format!("{name} {} 家", group.sealed))
+                .collect::<Vec<_>>();
+            let covered = frame.stocks.iter().filter(|stock| !stock.topics.is_empty()).count();
+            snapshot.radar = Some(format!(
+                "东方财富收盘双榜 · 涨停 {} 炸板 {} 封板率 {} 连板 {} 最高 {} 板。题材涨停家数（可重叠，匹配 {covered}/{}）{}",
+                stats.sealed, stats.open, stats.rate(), stats.multiple, stats.height,
+                frame.stocks.len(), topics.join("、")
+            ));
+        }
+        if let Some(frame) = self.popularity_at(date, None)? {
+            let names = frame.rows.iter().take(5).map(|row| row.name.as_str()).collect::<Vec<_>>();
+            let themes = frame.themes.iter().take(3).map(|theme| theme.name.as_str()).collect::<Vec<_>>();
+            let dual = frame.rows.iter().filter(|row| row.dual()).count();
+            let surge = frame.rows.iter().filter(|row| row.surge()).count();
+            let summary = format!("同花顺及东财人气榜 {} · 双平台 {} 只，15 分钟上升至少 50 名 {} 只，人气前五 {}，热门题材 {}", frame.time, dual, surge, names.join("、"), themes.join("、"));
+            snapshot.radar = Some(match snapshot.radar {
+                Some(radar) => format!("{radar}\n{summary}"),
+                None => summary,
+            });
+        }
+        Ok(Some(snapshot))
     }
 
     pub(crate) fn review_page(&self) -> Result<ReviewPage> {

@@ -3,14 +3,17 @@ use chrono::NaiveDate;
 use nsh_core::canvas::CanvasTextAlign;
 use quant_core::watch::{Event, Pulse};
 
+mod breadth;
+
 pub(crate) fn panel(
     session: Session,
     market: Option<State>,
     date: Option<NaiveDate>,
 ) -> impl IntoElement {
-    let data = signal(None::<Pulse>);
+    let data = market.map_or_else(|| signal(None), |state| state.pulse);
     let message = signal(String::new());
-    let expanded = signal(date.is_some());
+    let choice = signal(None);
+    let expanded = move || choice.get().unwrap_or_else(|| date.is_some() || session.wide.get());
     let filter = signal(0usize);
     spawn(async move {
         let path = date
@@ -30,8 +33,9 @@ pub(crate) fn panel(
             timer(Duration::from_secs(10)).await;
         }
     });
+    let sort = crate::sorting::Sort::new();
     let items = move || {
-        data.with(|value| {
+        let events = data.with(|value| {
             value
                 .as_ref()
                 .map(|pulse| {
@@ -51,6 +55,12 @@ pub(crate) fn panel(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
+        });
+        sort.apply(events, |order, left, right| match order.column {
+            0 => order.cmp(&left.time, &right.time),
+            1 => order.cmp(&left.name, &right.name),
+            2 => order.cmp(&left.symbol, &right.symbol),
+            _ => order.optional(left.price, right.price),
         })
     };
     view()
@@ -76,16 +86,16 @@ pub(crate) fn panel(
                                         .h(px(36.0))
                                         .px_2()
                                         .justify_center()
-                                        .on_press(move || expanded.update(|open| *open = !*open))
+                                        .on_press(move || choice.set(Some(!expanded())))
                                         .child(
                                             text(move || {
-                                                if expanded.get() {
+                                                if expanded() {
                                                     "收起"
                                                 } else {
                                                     "异动提醒"
                                                 }
                                             })
-                                            .text_color(MINT),
+                                            .text_color(NAVY),
                                         ),
                                 ),
                         )
@@ -97,7 +107,11 @@ pub(crate) fn panel(
                             .text_size(px(14.0)),
                         )
                         .child(when(
-                            move || expanded.get(),
+                            move || data.with(|value| value.as_ref().is_some_and(|pulse| !pulse.breadth.is_empty())),
+                            move || breadth::panel(data),
+                        ))
+                        .child(when(
+                            expanded,
                             move || {
                                 let mut body = view()
                                     .gap_2()
@@ -111,7 +125,7 @@ pub(crate) fn panel(
                                         },
                                         move || chart(data),
                                     ))
-                                    .child(hc_ui::segmented(
+                                    .child(crate::theme::segmented(
                                         if date.is_some() {
                                             &["全部", "市场", "个股"]
                                         } else {
@@ -133,6 +147,9 @@ pub(crate) fn panel(
                                     move || items().is_empty(),
                                     || muted("此范围暂无异动记录"),
                                 ))
+                    .child(when(move || !items().is_empty(), move || sort.headings(&[
+                        ("时间", true), ("名称", false), ("代码", false), ("触发价", true),
+                    ])))
                                 .child(each(
                                     items,
                                     |item: &Event| item.id,
@@ -147,6 +164,46 @@ pub(crate) fn panel(
             move || !message.get().is_empty() && (data.get().is_some() || date.is_some()),
             move || muted(move || message.get()),
         ))
+}
+
+pub(super) fn index_result(data: Signal<Option<Pulse>>) -> impl IntoElement {
+    card(
+        view()
+            .test_id("result-883900")
+            .gap_2()
+            .child(heading("昨日涨停表现"))
+            .child(muted("同花顺 883900"))
+            .child(
+                text(move || {
+                    data.with(|value| {
+                        let Some(index) = value.as_ref().and_then(|pulse| pulse.index.as_ref()) else {
+                            return "暂无指数行情".to_owned();
+                        };
+                        format!(
+                            "{:.3}  {}  ·  {} {}",
+                            index.latest,
+                            format_percent(index.change_pct),
+                            index.date,
+                            index.time.format("%H:%M")
+                        )
+                    })
+                })
+                .text_color(INK)
+                .tabular_nums(),
+            )
+            .child(when(
+                move || {
+                    data.with(|value| {
+                        value
+                            .as_ref()
+                            .and_then(|pulse| pulse.index.as_ref())
+                            .and_then(|index| index.sentiment.as_ref())
+                            .is_some_and(|score| !score.curve.is_empty())
+                    })
+                },
+                move || view().child(muted("情绪分走势")).child(chart(data)),
+            )),
+    )
 }
 
 fn summary(pulse: &Pulse) -> String {
@@ -208,7 +265,7 @@ fn chart(data: Signal<Option<Pulse>>) -> impl IntoElement {
                     && prior + 1 == minute
                 {
                     painter = painter
-                        .stroke_color(MINT)
+                        .stroke_color(NAVY)
                         .line_width(1.8)
                         .begin_path()
                         .move_to(start, high)
@@ -247,14 +304,12 @@ fn event(session: Session, market: Option<State>, item: ReadSignal<Event>) -> im
                 view()
                     .flex_1()
                     .gap_1()
-                    .on_press(move || {
-                        let value = item.get();
-                        if let Some(state) = market
-                            && value.symbol != "883900"
-                        {
+                    .on_press(move |event: &PressEvent| {
+                        let value = item.get_untracked();
+                        if value.symbol != "883900" && (market.is_some() || event.clicks == 2) {
                             open(
                                 session,
-                                state,
+                                session.market,
                                 Instrument {
                                     symbol: value.symbol,
                                     name: value.name,

@@ -14,16 +14,17 @@ impl Market {
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(60))
         {
-            *cache = Some((Instant::now(), self.fetch_index().await));
+            *cache = Some((Instant::now(), self.fetch_index("883900").await));
         }
         parse(cache.as_ref()?.1.as_deref()?, rules)
     }
 
-    async fn fetch_index(&self) -> Option<String> {
+    async fn fetch_index(&self, code: &str) -> Option<String> {
+        let url = self.urls.sentiment.replace("48_883900", &format!("48_{code}"));
         let body = self
             .client
-            .get(&self.urls.sentiment)
-            .header("Referer", "https://stockpage.10jqka.com.cn/883900/")
+            .get(url)
+            .header("Referer", format!("https://stockpage.10jqka.com.cn/{code}/"))
             .timeout(Duration::from_secs(5))
             .send()
             .await
@@ -35,12 +36,49 @@ impl Market {
             .ok()?;
         Some(body)
     }
-}
 
-#[derive(Deserialize)]
-struct Response {
-    #[serde(rename = "48_883900")]
-    quote: Quote,
+    pub(super) async fn index_quote(&self, code: &str) -> Option<super::Quote> {
+        let body = self.fetch_index(code).await?;
+        let quote = decode(&body, code)?;
+        let date = NaiveDate::parse_from_str(&quote.date, "%Y%m%d").ok()?;
+        let prev_close = points(&quote.pre)?;
+        let mut ticks = quote.ticks();
+        let (mut time, open) = ticks.next()??;
+        let (mut price, mut high, mut low) = (open, open, open);
+        for tick in ticks {
+            let (next, value) = tick?;
+            if next <= time {
+                return None;
+            }
+            time = next;
+            price = value;
+            high = high.max(price);
+            low = low.min(price);
+        }
+        Some(super::Quote {
+            symbol: code.to_owned(),
+            name: quote.name.clone(),
+            date,
+            time: Some(time),
+            price,
+            prev_close,
+            change_pct: ((price / prev_close - 1.0) * 10000.0).round() / 100.0,
+            open,
+            high,
+            low,
+            bids: [None; 5],
+            asks: [None; 5],
+            volume: 0,
+            amount: 0.0,
+            turnover: None,
+            pe: None,
+            pb: None,
+            market_cap: None,
+            limit_up: None,
+            limit_down: None,
+            volume_ratio: None,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -57,23 +95,34 @@ fn points(text: &str) -> Option<f64> {
         .filter(|value| value.is_finite() && *value > 0.0)
 }
 
-fn parse(body: &str, rules: SentimentRules) -> Option<LimitUpIndex> {
+fn decode(body: &str, code: &str) -> Option<Quote> {
     let json = body
         .trim()
         .trim_end_matches(';')
-        .strip_prefix("quotebridge_v6_time_48_883900_last(")?
+        .strip_prefix(&format!("quotebridge_v6_time_48_{code}_last("))?
         .strip_suffix(')')?;
-    let quote = serde_json::from_str::<Response>(json).ok()?.quote;
+    let mut quotes: std::collections::HashMap<String, Quote> = serde_json::from_str(json).ok()?;
+    quotes.remove(&format!("48_{code}")).filter(|quote| !quote.name.trim().is_empty())
+}
+
+impl Quote {
+    fn ticks(&self) -> impl Iterator<Item = Option<(NaiveTime, f64)>> + '_ {
+        self.data.split_terminator(';').map(|tick| {
+            let mut fields = tick.split(',');
+            let time = NaiveTime::parse_from_str(fields.next()?, "%H%M").ok()?;
+            Some((time, points(fields.next()?)?))
+        })
+    }
+}
+
+fn parse(body: &str, rules: SentimentRules) -> Option<LimitUpIndex> {
+    let quote = decode(body, "883900")?;
     if quote.name != "昨日涨停表现" {
         return None;
     }
     let date = NaiveDate::parse_from_str(&quote.date, "%Y%m%d").ok()?;
     let previous = points(&quote.pre)?;
-    let mut ticks = quote.data.split_terminator(';').map(|tick| {
-        let mut fields = tick.split(',');
-        let time = NaiveTime::parse_from_str(fields.next()?, "%H%M").ok()?;
-        Some((time, points(fields.next()?)?))
-    });
+    let mut ticks = quote.ticks();
     let (open, start) = ticks.next()??;
     if open != NaiveTime::from_hms_opt(9, 30, 0)? {
         return None;

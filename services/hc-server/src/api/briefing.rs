@@ -77,6 +77,9 @@ pub(super) fn start(store: Store) {
 #[derive(Deserialize)]
 pub(super) struct SearchPage {
     kind: String,
+    column: Option<String>,
+    #[serde(default)]
+    descending: bool,
     #[serde(default)]
     term: String,
     #[serde(default)]
@@ -99,7 +102,8 @@ pub(super) async fn list(
         let store = &services.store;
         let limit = if query.kind == "alerts" { 1 } else { 20 };
         let mut items =
-            store.dispatches(&query.kind, query.term.trim(), query.offset, limit + 1)?;
+            store.ordered_dispatches(&query.kind, query.term.trim(), query.offset, limit + 1,
+                query.column.as_deref(), query.descending)?;
         let more = items.len() > limit;
         items.truncate(limit);
         let mut status = String::new();
@@ -151,23 +155,37 @@ async fn alternate_themes(client: &Client, store: &Store) -> Work {
     if now.hour() < 15 || now.weekday().number_from_monday() > 5 {
         return Ok(());
     }
-    let bytes = client
-        .get("https://data.10jqka.com.cn/funds/gnzjl/")
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-    let html = match std::str::from_utf8(&bytes) {
-        Ok(text) => std::borrow::Cow::Borrowed(text),
-        Err(_) => encoding_rs::GBK.decode(&bytes).0,
-    };
-    let (header, body) = html.split_once("<tbody>").ok_or("题材表格不可用")?;
-    if !header.contains("净额(亿)") {
-        return Err("资金表格单位变化".into());
-    }
+    let bytes = client.get("https://data.10jqka.com.cn/funds/gnzjl/").send().await?.error_for_status()?.bytes().await?;
+    let fields = theme_rows(&bytes).ok_or("题材表格不可用")?;
     let mut lines = Vec::new();
-    for row in body.split("</tr>").take(5) {
+    for row in fields.into_iter().take(5) {
+        lines.push(format!("{}  {}  {}亿", row[1], row[3], row[6]));
+    }
+    if lines.is_empty() {
+        return Err("题材表格格式变化".into());
+    }
+    store.set_briefing_state(
+        &format!("flows/{}", now.date()),
+        &format!(
+            "同花顺概念板块资金净额 · {} 采集，页面未标交易日\n{}",
+            now.format("%H:%M"),
+            lines.join("\n")
+        ),
+    )?;
+    Ok(())
+}
+
+pub(super) fn theme_rows(bytes:&[u8])->Option<Vec<Vec<String>>> {
+    let html = match std::str::from_utf8(bytes) {
+        Ok(text) => std::borrow::Cow::Borrowed(text),
+        Err(_) => encoding_rs::GBK.decode(bytes).0,
+    };
+    let (header, body) = html.split_once("<tbody>")?;
+    if !header.contains("净额(亿)") {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for row in body.split("</tbody>").next()?.split("</tr>") {
         let fields = row
             .split("<td")
             .skip(1)
@@ -183,21 +201,10 @@ async fn alternate_themes(client: &Client, store: &Store) -> Work {
             })
             .collect::<Vec<_>>();
         if fields.len() == 11 && fields[3].ends_with('%') && fields[6].parse::<f64>().is_ok() {
-            lines.push(format!("{}  {}  {}亿", fields[1], fields[3], fields[6]));
+            rows.push(fields);
         }
     }
-    if lines.is_empty() {
-        return Err("题材表格格式变化".into());
-    }
-    store.set_briefing_state(
-        &format!("flows/{}", now.date()),
-        &format!(
-            "同花顺概念板块资金净额 · {} 采集，页面未标交易日\n{}",
-            now.format("%H:%M"),
-            lines.join("\n")
-        ),
-    )?;
-    Ok(())
+    Some(rows)
 }
 
 async fn fetch_themes(client: &Client, store: &Store) -> Work {
@@ -271,6 +278,9 @@ fn daily(store: &Store, now: NaiveDateTime, scheduled: bool) -> rusqlite::Result
             snapshot.sells,
             watch.join("\n")
         ));
+        if let Some(radar) = snapshot.radar {
+            parts.push(radar);
+        }
         let industry = store.industry_map()?;
         let mut sectors = BTreeMap::new();
         for row in store.screen_rows(snapshot.date)? {

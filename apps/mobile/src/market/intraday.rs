@@ -1,7 +1,7 @@
 use super::{replay::Replay, *};
 use crate::server::{TickPoint, TickSeries};
 use chrono::{NaiveDate, NaiveTime};
-use hc_ui::{FALL, RISE};
+use crate::theme::{FALL, RISE};
 use nsh_core::{
     TouchEvent, TouchPhase,
     canvas::{CanvasTextAlign, CanvasTextBaseline},
@@ -186,7 +186,7 @@ fn draw(
         let position = left(sample);
         let height = top(sample.price);
         painter = painter
-            .stroke_color(MINT)
+            .stroke_color(NAVY)
             .line_width(1.0)
             .begin_path()
             .move_to(position, 0.0)
@@ -194,7 +194,7 @@ fn draw(
             .move_to(0.0, height)
             .line_to(width, height)
             .stroke()
-            .fill_color(MINT)
+            .fill_color(NAVY)
             .fill_rect(position - 2.0, height - 2.0, 4.0, 4.0);
     }
     painter

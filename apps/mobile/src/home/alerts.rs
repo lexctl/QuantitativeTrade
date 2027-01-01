@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use hc_ui::{
-    AMBER, FALL, INK, MINT, MUTED, RAISED, RISE, card, heading, muted, paint, secondary, segmented,
+use crate::theme::{
+    AMBER, FALL, INK, NAVY, MUTED, RAISED, RISE, card, heading, muted, paint, secondary, segmented,
 };
 use nsh_base::input;
 use nsh_core::prelude::*;
@@ -120,7 +120,7 @@ impl State {
                             if self.monitor(key()).is_some_and(|item| item.error.is_some()) {
                                 AMBER
                             } else {
-                                MINT
+                                NAVY
                             },
                         )
                     }),
@@ -201,7 +201,7 @@ impl State {
                 move || usize::from(!above.get()),
                 move |index| above.set(index == 0),
             ))
-            .child(hc_ui::field(
+            .child(crate::theme::field(
                 input()
                     .test_id("target-price")
                     .placeholder("目标价（元）")
@@ -212,7 +212,7 @@ impl State {
                 view()
                     .flex_row()
                     .gap_2()
-                    .child(hc_ui::primary("设置预警", self.busy, move || {
+                    .child(crate::theme::primary("设置预警", self.busy, move || {
                         change(true)
                     }))
                     .child(when(

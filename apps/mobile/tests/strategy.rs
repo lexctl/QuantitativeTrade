@@ -114,6 +114,24 @@ fn pick_510300(app: &mut nsh_testing::Headless) {
 }
 
 #[test]
+fn double_clicking_search_result_opens_market_without_selecting_it() {
+    let mut fixture = connect(vec![health(), instruments(), templates(), no_saved()]);
+    let app = &mut fixture.app;
+    app.wait_for("id:tab-market").unwrap();
+    open_strategy_tab(app);
+    app.press("新建策略").unwrap();
+    app.type_text("id:query", "510300").unwrap();
+    app.press("搜索").unwrap();
+    app.wait_for("id:result-sh510300").unwrap();
+    app.press("id:result-sh510300").unwrap();
+    app.press("id:result-sh510300").unwrap();
+    app.wait_for("返回").unwrap();
+    app.wait_for("sh510300").unwrap();
+    app.press("id:back").unwrap();
+    app.wait_for("id:result-sh510300").unwrap();
+}
+
+#[test]
 fn an_idea_becomes_a_backtested_and_saved_strategy() {
     let spec = template::dual_ma("sh510300");
     let rules = explain(&spec);

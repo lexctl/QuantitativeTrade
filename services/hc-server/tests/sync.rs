@@ -126,6 +126,9 @@ impl Fake {
             pe: Some(20.0),
             pb: None,
             market_cap: Some(1e9),
+            limit_up: None,
+            limit_down: None,
+            volume_ratio: None,
         }
     }
 }

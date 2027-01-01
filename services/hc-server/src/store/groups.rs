@@ -43,20 +43,29 @@ impl Store {
         let mut db = self.lock();
         let tx = db.transaction()?;
         let mut book = read(&tx)?;
-        let before = book.symbols.len();
+        let before = book.symbols.clone();
         if let Err(error) = book.edit(edit, max) {
             return Ok(Err(error));
         }
-        let start: i64 = tx.query_row(
-            "SELECT coalesce(max(position)+1,0) FROM watchlist",
-            [],
-            |row| row.get(0),
-        )?;
-        for (position, symbol) in book.symbols.iter().skip(before).enumerate() {
-            tx.execute(
-                "INSERT INTO watchlist(symbol,position) VALUES(?1,?2)",
-                params![symbol, start + position as i64],
+        if book.symbols.len() < before.len() {
+            for symbol in before
+                .iter()
+                .filter(|symbol| !book.symbols.contains(symbol))
+            {
+                tx.execute("DELETE FROM watchlist WHERE symbol = ?1", [symbol])?;
+            }
+        } else if book.symbols.len() > before.len() {
+            let start: i64 = tx.query_row(
+                "SELECT coalesce(max(position)+1,0) FROM watchlist",
+                [],
+                |row| row.get(0),
             )?;
+            for (position, symbol) in book.symbols.iter().skip(before.len()).enumerate() {
+                tx.execute(
+                    "INSERT INTO watchlist(symbol,position) VALUES(?1,?2)",
+                    params![symbol, start + position as i64],
+                )?;
+            }
         }
         save_groups(&tx, &book)?;
         tx.commit()?;

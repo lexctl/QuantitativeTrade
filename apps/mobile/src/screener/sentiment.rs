@@ -1,5 +1,5 @@
 use super::{Answer, POLL, Session, Sheet, State, Task, format_percent, main_button, notice};
-use hc_ui::{INK, MINT, card, field, heading, muted, secondary, title};
+use crate::theme::{INK, NAVY, card, field, heading, muted, secondary, title};
 use nsh_base::input;
 use nsh_core::prelude::*;
 use quant_core::screener::{SentimentEdit, SentimentRules};
@@ -216,7 +216,7 @@ pub(super) fn sheet(session: Session, state: State) -> impl IntoElement {
                     let old=evaluate(edit.current);
                     let new=evaluate(next);
                     format!("同一行情 · {} 分 {} → {} 分 {}",old.score,old.level,new.score,new.level)
-                })).text_color(MINT).text_size(px(15.0)))
+                })).text_color(NAVY).text_size(px(15.0)))
                 .child(main_button("apply-sentiment","应用修改",task.busy,move ||apply(session,state,edit.current,next))))
         }))
         .child(secondary("恢复默认参数",task.busy,move ||apply(session,state,editor.current.get_untracked(),SentimentRules::default())))
